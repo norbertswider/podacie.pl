@@ -1,1 +1,0 @@
-# podacie.pl
