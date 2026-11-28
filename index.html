@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>podacie.pl — Pilnuj terminów ważności jedzenia w lodówce</title>
+  <meta name="description" content="Darmowa aplikacja PWA do pilnowania dat ważności jedzenia w lodówce. Szybkie wpisywanie po polsku, eksport do kalendarza i PNG, 100% lokalnie i offline.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://podacie.pl/">
+
+  <!-- PWA & Mobile -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#132238">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="podacie.pl">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="icon" href="/assets/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-180.png">
+
+  <!-- Open Graph & Social -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="pl_PL">
+  <meta property="og:site_name" content="podacie.pl">
+  <meta property="og:title" content="podacie.pl — Nie wyrzucaj jedzenia po dacie">
+  <meta property="og:description" content="Wpisz produkty po polsku (np. Mleko za 4 dni, Szynka 12.12), wyślij do kalendarza lub domownikom. 100% prywatnie w telefonie, bez konta i offline.">
+  <meta property="og:url" content="https://podacie.pl/">
+  <meta property="og:image" content="https://podacie.pl/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="podacie.pl — Pilnuj terminów ważności w lodówce">
+  <meta name="twitter:description" content="100% lokalnie w przeglądarce — zero kont, zero reklam, działa offline na iOS, Androidzie i PC.">
+  <meta name="twitter:image" content="https://podacie.pl/assets/og-image.png">
+
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Przejdź do listy produktów</a>
+
+  <!-- Nagłówek aplikacji -->
+  <header class="app-header">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="podacie.pl — strona główna">
+        <img class="brand-mark" src="/assets/logo.svg" alt="" width="40" height="40">
+        <span class="brand-wordmark"><span class="brand-po">po</span><span class="brand-dacie">dacie.pl</span></span>
+      </a>
+      <div class="header-actions">
+        <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Zmień motyw kolorystyczny" title="Motyw: Auto / Jasny / Ciemny">
+          <span id="theme-icon" aria-hidden="true">◐</span>
+          <span id="theme-label" class="btn-label-desktop">Auto</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Dyskretny baner instalacji PWA (zamykalny na stałe) -->
+  <aside id="install-banner" class="install-banner" hidden aria-live="polite">
+    <div class="container install-inner">
+      <p id="install-text" class="install-text"></p>
+      <div class="install-controls">
+        <button type="button" id="install-action-btn" class="btn btn-sm btn-primary" hidden>Zainstaluj</button>
+        <button type="button" id="install-dismiss-btn" class="icon-btn icon-btn-sm" aria-label="Zamknij podpowiedź instalacji" title="Zamknij">✕</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Baner trybu awaryjnego storage / offline -->
+  <div id="status-banner" class="status-banner" hidden role="status" aria-live="polite"></div>
+
+  <!-- Nagłówek wyłącznie do druku / PDF -->
+  <section class="print-header" aria-hidden="true">
+    <div class="print-brand">
+      <img src="/assets/logo.svg" alt="" width="36" height="36">
+      <div>
+        <strong><span class="brand-po">po</span>dacie.pl</strong> — Lista produktów w lodówce
+      </div>
+    </div>
+    <div id="print-date" class="print-date"></div>
+  </section>
+
+  <!-- Główny obszar aplikacji (1 kolumna mobile, 2 kolumny PC) -->
+  <main id="main-content" class="container app-layout">
+    <!-- Lewa kolumna: dodawanie + podgląd + eksport -->
+    <section class="panel add-panel" aria-labelledby="add-heading">
+      <div class="panel-head">
+        <h1 id="add-heading" class="panel-title">Dodaj do lodówki</h1>
+        <span class="hint-pill">Wpisz lub podyktuj klawiaturą</span>
+      </div>
+
+      <form id="add-form" class="add-form" novalidate>
+        <label class="sr-only" for="product-input">Wpisz produkty i daty ważności</label>
+        <textarea
+          id="product-input"
+          class="product-input"
+          rows="2"
+          maxlength="2000"
+          autocomplete="off"
+          autocapitalize="sentences"
+          placeholder="np. Szynka 12.12, Mleko 3,2% za 4 dni, Jogurt jutro"
+        ></textarea>
+
+        <!-- Szybkie przyciski dat (aktywne gdy wpisano nazwę bez daty lub dla wygody) -->
+        <div class="quick-dates" aria-label="Szybki wybór daty">
+          <button type="button" class="chip-btn" data-offset="0">Dziś</button>
+          <button type="button" class="chip-btn" data-offset="1">Jutro</button>
+          <button type="button" class="chip-btn" data-offset="3">+3 dni</button>
+          <button type="button" class="chip-btn" data-offset="7">+7 dni</button>
+          <button type="button" class="chip-btn" data-offset="14">+14 dni</button>
+          <label class="chip-btn chip-date-picker" title="Wybierz dokładną datę z kalendarza">
+            <span>📅 Kalendarz</span>
+            <input type="date" id="manual-date-input" aria-label="Wybierz dokładną datę">
+          </label>
+        </div>
+
+        <!-- Podgląd na żywo przed dodaniem -->
+        <div id="live-preview" class="live-preview" hidden aria-live="polite"></div>
+
+        <div class="form-actions">
+          <button type="submit" id="add-submit-btn" class="btn btn-primary btn-block">
+            Dodaj do listy
+          </button>
+        </div>
+      </form>
+
+      <!-- Podsumowanie sygnalizacji + narzędzia eksportu -->
+      <div class="tools-box">
+        <div class="summary-strip" aria-label="Podsumowanie stanu lodówki">
+          <span class="stat-pill stat-urgent"><span class="dot dot-urgent"></span><span id="count-urgent">0</span> pilne</span>
+          <span class="stat-pill stat-warning"><span class="dot dot-warning"></span><span id="count-warning">0</span> 2–3 dni</span>
+          <span class="stat-pill stat-ok"><span class="dot dot-ok"></span><span id="count-ok">0</span> świeże</span>
+        </div>
+
+        <div class="export-grid">
+          <button type="button" id="btn-export-ics" class="btn btn-secondary">
+            <span aria-hidden="true">📅</span> Do Kalendarza
+          </button>
+          <button type="button" id="btn-share-link" class="btn btn-secondary">
+            <span aria-hidden="true">🔗</span> Wyślij listę
+          </button>
+          <button type="button" id="btn-export-png" class="btn btn-secondary">
+            <span aria-hidden="true">🖼️</span> Pobierz PNG
+          </button>
+          <button type="button" id="btn-export-pdf" class="btn btn-secondary">
+            <span aria-hidden="true">📄</span> Drukuj / PDF
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Prawa kolumna: posortowana lista produktów -->
+    <section class="panel list-panel" aria-labelledby="list-heading">
+      <div class="list-header">
+        <div>
+          <h2 id="list-heading" class="panel-title">Twoja lodówka</h2>
+          <p id="list-subtitle" class="list-subtitle">Posortowane od najbardziej pilnych</p>
+        </div>
+        <button type="button" id="btn-clear-expired" class="btn btn-danger-ghost btn-sm" hidden>
+          Usuń przeterminowane
+        </button>
+      </div>
+
+      <!-- Filtr tekstowy (szczególnie wygodny przy większej liczbie produktów i na PC) -->
+      <div id="filter-bar" class="filter-bar" hidden>
+        <label class="sr-only" for="filter-input">Szukaj na liście</label>
+        <input
+          type="search"
+          id="filter-input"
+          class="filter-input"
+          placeholder="Szukaj produktu na liście…"
+          autocomplete="off"
+        >
+      </div>
+
+      <ul id="product-list" class="product-list" aria-live="polite"></ul>
+
+      <div id="empty-state" class="empty-state">
+        <p class="empty-title">Lodówka jest jeszcze pusta</p>
+        <p class="empty-desc">
+          Wpisz powyżej produkt i termin, np. <code>Mleko za 4 dni</code> albo <code>Szynka 12.12</code>.
+        </p>
+        <button type="button" id="btn-demo-items" class="btn btn-secondary btn-sm">
+          Wstaw 3 przykładowe produkty
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Stopka -->
+  <footer class="app-footer">
+    <div class="container footer-inner">
+      <p class="footer-privacy">
+        100% lokalnie w Twoim telefonie — bez konta, bez śledzenia i bez ciasteczek.
+      </p>
+      <nav class="footer-links" aria-label="Linki informacyjne">
+        <a href="https://github.com/norbertswider/podacie.pl" target="_blank" rel="noopener noreferrer">Kod na GitHubie (MIT)</a>
+        <span aria-hidden="true">·</span>
+        <button type="button" id="btn-partner-info" class="link-btn">Współpraca / Partner</button>
+        <!-- Miejsce na przyszły slot partnerski / wsparcie:
+        <span aria-hidden="true">·</span>
+        <a href="https://..." target="_blank" rel="noopener noreferrer">Postaw kawę</a>
+        -->
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Pasek Cofnij (Undo Toast - 5 sekund) -->
+  <div id="undo-toast" class="toast" hidden role="status" aria-live="polite">
+    <span id="toast-message" class="toast-message"></span>
+    <button type="button" id="toast-undo-btn" class="toast-undo-btn" hidden>Cofnij</button>
+  </div>
+
+  <!-- Modal: Edycja produktu (bezpieczna, bez przypadkowych zmian) -->
+  <dialog id="edit-dialog" class="modal-dialog" aria-labelledby="edit-dialog-title">
+    <form id="edit-form" class="modal-card" method="dialog">
+      <h2 id="edit-dialog-title" class="modal-title">Edytuj produkt</h2>
+      <div class="modal-field">
+        <label for="edit-name-input" class="modal-label">Nazwa produktu</label>
+        <input type="text" id="edit-name-input" class="modal-input" maxlength="80" required>
+      </div>
+      <div class="modal-field">
+        <label for="edit-date-input" class="modal-label">Data ważności</label>
+        <input type="date" id="edit-date-input" class="modal-input" required>
+      </div>
+      <div class="quick-dates modal-quick-dates" aria-label="Szybkie przedłużenie terminu">
+        <button type="button" class="chip-btn" data-edit-offset="1">+1 dzień</button>
+        <button type="button" class="chip-btn" data-edit-offset="3">+3 dni</button>
+        <button type="button" class="chip-btn" data-edit-offset="7">+7 dni</button>
+      </div>
+      <p id="edit-error" class="modal-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="edit-cancel-btn" class="btn btn-secondary">Anuluj</button>
+        <button type="submit" class="btn btn-primary">Zapisz zmiany</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Ustawienia przypomnienia przed eksportem .ics (+ fallback awaryjny) -->
+  <dialog id="ics-dialog" class="modal-dialog" aria-labelledby="ics-dialog-title">
+    <div class="modal-card">
+      <h2 id="ics-dialog-title" class="modal-title">Dodaj do Kalendarza (.ics)</h2>
+      <p id="ics-dialog-desc" class="modal-desc"></p>
+      <fieldset class="radio-group">
+        <legend class="modal-label">Kiedy przypomnieć o 17:00?</legend>
+        <label class="radio-option">
+          <input type="radio" name="ics-reminder" value="1" checked>
+          <span>1 dzień przed końcem terminu (domyślnie)</span>
+        </label>
+        <label class="radio-option">
+          <input type="radio" name="ics-reminder" value="2">
+          <span>2 dni przed końcem terminu</span>
+        </label>
+        <label class="radio-option">
+          <input type="radio" name="ics-reminder" value="0">
+          <span>W dniu upływu terminu</span>
+        </label>
+      </fieldset>
+      <div id="ics-fallback-box" class="fallback-box" hidden>
+        <p class="modal-desc">Jeśli kalendarz nie otworzył się automatycznie, użyj bezpośredniego linku poniżej:</p>
+        <a id="ics-fallback-link" class="btn btn-secondary btn-block" download="podacie-terminy.ics" href="#">Pobierz plik .ics ręcznie</a>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="ics-cancel-btn" class="btn btn-secondary">Zamknij</button>
+        <button type="button" id="ics-confirm-btn" class="btn btn-primary">Generuj przypomnienie</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Import listy z linku #lista=... -->
+  <dialog id="import-dialog" class="modal-dialog" aria-labelledby="import-dialog-title">
+    <div class="modal-card">
+      <h2 id="import-dialog-title" class="modal-title">Otrzymano listę produktów</h2>
+      <p id="import-summary" class="modal-desc"></p>
+      <ul id="import-preview-list" class="import-preview-list"></ul>
+      <div class="modal-actions modal-actions-stack">
+        <button type="button" id="import-merge-btn" class="btn btn-primary">Dopisz do mojej listy</button>
+        <button type="button" id="import-replace-btn" class="btn btn-secondary">Zastąp moją listę</button>
+        <button type="button" id="import-cancel-btn" class="btn btn-danger-ghost">Anuluj</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Fallback udostępniania linku / PNG / info Partner -->
+  <dialog id="info-dialog" class="modal-dialog" aria-labelledby="info-dialog-title">
+    <div class="modal-card">
+      <h2 id="info-dialog-title" class="modal-title">Informacja</h2>
+      <p id="info-dialog-body" class="modal-desc"></p>
+      <div id="info-share-box" class="modal-field" hidden>
+        <label for="info-share-url" class="modal-label">Link do skopiowania</label>
+        <input type="text" id="info-share-url" class="modal-input" readonly>
+      </div>
+      <div id="info-png-box" class="png-fallback-box" hidden>
+        <img id="info-png-preview" class="png-fallback-img" alt="Wygenerowana karta listy podacie.pl">
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="info-copy-btn" class="btn btn-secondary" hidden>Zaznacz i kopiuj</button>
+        <button type="button" id="info-close-btn" class="btn btn-primary">Zamknij</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/js/app.js"></script>
+  <!-- Cloudflare Web Analytics --><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "209c3c25d3b94ba386d7ab4ffce0e300"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>
