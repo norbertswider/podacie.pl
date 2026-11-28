@@ -104,7 +104,10 @@ function formatUtcStamp(now) {
  */
 export function buildIcsCalendar(products, options = {}) {
   const reminderDays = [0, 1, 2].includes(options.reminderDays) ? options.reminderDays : 1;
-  const now = options.now instanceof Date ? options.now : new Date();
+  const now =
+    options.now instanceof Date && !Number.isNaN(options.now.getTime())
+      ? options.now
+      : new Date();
   const dtStamp = formatUtcStamp(now);
 
   const lines = [

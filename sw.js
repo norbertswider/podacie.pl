@@ -1,11 +1,11 @@
-const CACHE_NAME = 'podacie-v2';
+const CACHE_NAME = 'podacie-v5';
 
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/css/style.css',
-  '/js/app.js',
+  '/css/style.css?v=5',
+  '/js/app.js?v=5',
   '/js/parser.js',
   '/js/storage.js',
   '/js/ics.js',
@@ -38,8 +38,8 @@ self.addEventListener('activate', (event) => {
 });
 
 /**
- * Pobiera z sieci z limitem czasu (plan awaryjny na słaby zasięg / lie-fi),
- * a w razie błędu lub przekroczenia czasu zwraca zasób z cache.
+ * Pobiera z sieci z limitem czasu (plan awaryjny na słaby zasięg / lie-fi / 5xx),
+ * a w razie błędu zwraca kopię z cache lub kontrolowaną odpowiedź 503.
  */
 async function networkFirstWithTimeout(request, timeoutMs = 2500) {
   const cache = await caches.open(CACHE_NAME);
@@ -49,9 +49,14 @@ async function networkFirstWithTimeout(request, timeoutMs = 2500) {
   try {
     const response = await fetch(request, { signal: controller.signal });
     clearTimeout(timer);
-    if (response && response.ok && response.type === 'basic') {
-      cache.put(request, response.clone()).catch(() => {});
+    if (response && response.ok) {
+      if (response.type === 'basic') {
+        cache.put(request, response.clone()).catch(() => {});
+      }
+      return response;
     }
+    const cachedOnErr = await cache.match(request, { ignoreSearch: true });
+    if (cachedOnErr) return cachedOnErr;
     return response;
   } catch {
     clearTimeout(timer);
@@ -61,7 +66,10 @@ async function networkFirstWithTimeout(request, timeoutMs = 2500) {
       const shell = await cache.match('/index.html');
       if (shell) return shell;
     }
-    throw new Error('Brak połączenia i brak kopii w pamięci offline.');
+    return new Response('Tryb offline — zasób niedostępny w pamięci podręcznej.', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
   }
 }
 
@@ -70,7 +78,6 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Nie przechwytuj analityki Cloudflare ani zewnętrznych zasobów
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/cdn-cgi/')) return;
 

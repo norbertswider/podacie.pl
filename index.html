@@ -11,8 +11,8 @@
 
   <!-- PWA & Mobile -->
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#FAF8F3" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#141513" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#1B8A3B" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101512" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -31,15 +31,26 @@
   <meta property="og:image" content="https://podacie.pl/assets/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="podacie.pl — aplikacja do pilnowania terminów ważności jedzenia w lodówce">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="podacie.pl — Pilnuj terminów ważności w lodówce">
   <meta name="twitter:description" content="100% lokalnie w przeglądarce — zero kont, zero reklam, działa offline na iOS, Androidzie i PC.">
   <meta name="twitter:image" content="https://podacie.pl/assets/og-image.png">
+  <meta name="twitter:image:alt" content="podacie.pl — aplikacja do pilnowania terminów ważności jedzenia w lodówce">
 
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/style.css?v=5">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Przejdź do listy produktów</a>
+
+  <noscript>
+    <div class="status-banner" role="alert">
+      Aplikacja podacie.pl działa w 100% lokalnie w przeglądarce — włącz obsługę JavaScript, aby z niej korzystać.
+    </div>
+  </noscript>
+
+  <!-- Warstwa lekkich cząsteczek fajerwerków (pointer-events: none) -->
+  <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
 
   <!-- Nagłówek aplikacji -->
   <header class="app-header">
@@ -50,12 +61,12 @@
       </a>
       <div class="header-actions">
         <span id="saved-header-pill" class="saved-badge" title="Szacowana oszczędność (~12 zł / uratowany produkt)">
-          <span aria-hidden="true">🌿</span>
+          <span aria-hidden="true">🎉</span>
           <span id="saved-header-text">Uratowano: 0</span>
         </span>
         <span class="offline-badge" id="offline-pill" hidden>Offline</span>
         <button type="button" id="theme-toggle-btn" class="header-btn" aria-label="Zmień motyw kolorystyczny" title="Motyw: Auto / Jasny / Ciemny">
-          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"></circle>
             <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"></path>
           </svg>
@@ -65,14 +76,14 @@
     </div>
   </header>
 
-  <!-- Dyskretny baner instalacji PWA (zamykalny na stałe) -->
+  <!-- Dyskretny baner instalacji PWA -->
   <aside id="install-banner" class="install-banner" hidden aria-live="polite">
     <div class="container install-inner">
       <p id="install-text" class="install-text"></p>
       <div class="install-controls">
         <button type="button" id="install-action-btn" class="btn btn-sm btn-primary" hidden>Zainstaluj</button>
         <button type="button" id="install-dismiss-btn" class="icon-close-btn" aria-label="Zamknij podpowiedź instalacji" title="Zamknij">
-          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M18 6 6 18M6 6l12 12"></path>
           </svg>
         </button>
@@ -83,12 +94,33 @@
   <!-- Baner trybu awaryjnego storage -->
   <div id="status-banner" class="status-banner" hidden role="status" aria-live="polite"></div>
 
+  <!-- Kolorowy Hero Banner w stylu nowoczesnych aplikacji food-delivery -->
+  <section class="hero-strip" aria-label="Status Twojej kuchni">
+    <div class="container hero-inner">
+      <div class="hero-copy">
+        <span class="hero-eyebrow" id="hero-rank-badge">🥗 Młody Oszczędzacz</span>
+        <h1 class="hero-title" id="hero-headline">Zero wyrzuconego jedzenia</h1>
+        <p class="hero-subtitle" id="hero-subline">Wpisz lub podyktuj produkty ciągiem, a resztę ułożymy automatycznie.</p>
+      </div>
+      <div class="hero-stats-grid">
+        <div class="hero-stat-box hero-stat-saved">
+          <span class="hero-stat-val" id="hero-saved-pln">0 zł</span>
+          <span class="hero-stat-lbl">Zaoszczędzone</span>
+        </div>
+        <div class="hero-stat-box hero-stat-urgent">
+          <span class="hero-stat-val" id="hero-urgent-count">0</span>
+          <span class="hero-stat-lbl">Pilne dziś/jutro</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Nagłówek wyłącznie do druku / PDF -->
   <section class="print-header" aria-hidden="true">
     <div class="print-brand">
       <img src="/assets/logo.svg" alt="" width="34" height="34">
       <div>
-        <strong><span class="brand-po">po</span>dacie.pl</strong> — Lista produktów w lodówce
+        <strong><span class="brand-po">po</span>dacie.pl</strong> — <span id="print-title-label">Lista produktów w lodówce</span>
       </div>
     </div>
     <div id="print-date" class="print-date"></div>
@@ -96,11 +128,11 @@
 
   <!-- Główny obszar aplikacji -->
   <main id="main-content" class="container app-layout">
-    <!-- Lewy / górny panel: szybkie dodawanie + karta eksportu -->
+    <!-- Lewa / górna kolumna: szybkie dodawanie + eksport -->
     <aside class="sidebar-col" aria-labelledby="add-heading">
       <section class="surface-card add-card">
         <div class="card-head">
-          <h1 id="add-heading" class="card-title">Wrzuć do lodówki</h1>
+          <h2 id="add-heading" class="card-title">Wrzuć do lodówki</h2>
           <span class="micro-hint">Dyktuj ciągiem lub pisz</span>
         </div>
 
@@ -118,19 +150,18 @@
             ></textarea>
           </div>
 
-          <!-- Podgląd na żywo z liczbą rozpoznanych produktów i walidacją -->
           <div id="live-preview" class="live-preview" hidden aria-live="polite"></div>
           <p id="input-guidance" class="input-guidance" hidden role="alert"></p>
 
-          <!-- Szybkie pigułki dat -->
+          <!-- Kolorowe, równe pigułki szybkich dat -->
           <div class="quick-dates" aria-label="Szybki wybór daty">
-            <button type="button" class="pill-chip" data-offset="0">Dziś</button>
-            <button type="button" class="pill-chip" data-offset="1">Jutro</button>
-            <button type="button" class="pill-chip" data-offset="3">+3 dni</button>
-            <button type="button" class="pill-chip" data-offset="7">+7 dni</button>
-            <button type="button" class="pill-chip" data-offset="14">+14 dni</button>
-            <label class="pill-chip chip-date-picker" title="Wybierz dokładną datę z kalendarza">
-              <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <button type="button" class="pill-chip pill-today" data-offset="0">Dziś</button>
+            <button type="button" class="pill-chip pill-tomorrow" data-offset="1">Jutro</button>
+            <button type="button" class="pill-chip pill-soon" data-offset="3">+3 dni</button>
+            <button type="button" class="pill-chip pill-week" data-offset="7">+7 dni</button>
+            <button type="button" class="pill-chip pill-fresh" data-offset="14">+14 dni</button>
+            <label id="manual-date-label" class="pill-chip chip-date-picker" title="Wybierz dokładną datę z kalendarza">
+              <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="18" rx="2"></rect>
                 <path d="M16 2v4M8 2v4M3 10h18"></path>
               </svg>
@@ -139,8 +170,8 @@
             </label>
           </div>
 
-          <button type="submit" id="add-submit-btn" class="btn btn-primary btn-block">
-            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+          <button type="submit" id="add-submit-btn" class="btn btn-primary btn-block btn-submit-compact">
+            <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14"></path>
             </svg>
             <span>Dodaj do listy</span>
@@ -148,52 +179,63 @@
         </form>
       </section>
 
-      <!-- Karta oszczędności (gamifikacja bez serwera) -->
-      <section class="surface-card kitchen-score-card" aria-label="Twoja kuchnia w liczbach">
+      <!-- Karta oszczędności z paskiem postępu poziomu kuchni -->
+      <section class="surface-card kitchen-score-card" aria-label="Postęp oszczędzania">
         <div class="score-row">
-          <div class="score-icon" aria-hidden="true">🥕</div>
+          <div class="score-icon" aria-hidden="true">🏆</div>
           <div class="score-text">
             <strong id="score-headline">0 uratowanych produktów</strong>
-            <span id="score-subline">Każdy zjedzony produkt na czas to ~12 zł w kieszeni.</span>
+            <span id="score-subline">Uratuj jeszcze 5 produktów do kolejnej rangi!</span>
           </div>
+        </div>
+        <div class="level-track" aria-hidden="true">
+          <div id="level-progress-fill" class="level-fill fresh-w-1"></div>
         </div>
       </section>
 
-      <!-- Pasek narzędzi eksportu / udostępniania -->
+      <!-- Kolorowy, sztywno wyrównany pasek eksportu -->
       <section class="surface-card actions-card" aria-label="Eksport i udostępnianie listy">
         <div class="actions-header">
           <span class="actions-title">Eksport i domownicy</span>
         </div>
         <div class="export-bar">
-          <button type="button" id="btn-export-ics" class="action-tile" title="Dodaj przypomnienia do Kalendarza (.ics)">
-            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
-              <path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"></path>
-            </svg>
+          <button type="button" id="btn-export-ics" class="action-tile tile-cal" title="Dodaj przypomnienia do Kalendarza (.ics)">
+            <span class="tile-icon-wrap" aria-hidden="true">
+              <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+                <path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"></path>
+              </svg>
+            </span>
             <span>Kalendarz</span>
           </button>
-          <button type="button" id="btn-share-link" class="action-tile" title="Wyślij listę linkiem domownikom">
-            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"></path>
-              <polyline points="16 6 12 2 8 6"></polyline>
-              <line x1="12" y1="2" x2="12" y2="15"></line>
-            </svg>
+          <button type="button" id="btn-share-link" class="action-tile tile-share" title="Wyślij listę linkiem domownikom">
+            <span class="tile-icon-wrap" aria-hidden="true">
+              <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"></path>
+                <polyline points="16 6 12 2 8 6"></polyline>
+                <line x1="12" y1="2" x2="12" y2="15"></line>
+              </svg>
+            </span>
             <span>Wyślij link</span>
           </button>
-          <button type="button" id="btn-export-png" class="action-tile" title="Pobierz kartę listy jako obraz PNG">
-            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-              <circle cx="8.5" cy="8.5" r="1.5"></circle>
-              <polyline points="21 15 16 10 5 21"></polyline>
-            </svg>
+          <button type="button" id="btn-export-png" class="action-tile tile-png" title="Pobierz kartę listy jako obraz PNG">
+            <span class="tile-icon-wrap" aria-hidden="true">
+              <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                <polyline points="21 15 16 10 5 21"></polyline>
+              </svg>
+            </span>
             <span>Obraz PNG</span>
           </button>
-          <button type="button" id="btn-export-pdf" class="action-tile" title="Drukuj lub zapisz jako PDF">
-            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 9 6 2 18 2 18 9"></polyline>
-              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-              <rect x="6" y="14" width="12" height="8"></rect>
-            </svg>
+          <button type="button" id="btn-export-pdf" class="action-tile tile-pdf" title="Drukuj lub zapisz jako PDF">
+            <span class="tile-icon-wrap" aria-hidden="true">
+              <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                <rect x="6" y="14" width="12" height="8"></rect>
+              </svg>
+            </span>
             <span>Drukuj / PDF</span>
           </button>
         </div>
@@ -201,14 +243,14 @@
     </aside>
 
     <!-- Prawa / główna karta: Zakładki Lodówka / Na zakupy -->
-    <section class="surface-card list-card" aria-labelledby="list-heading">
+    <section class="surface-card list-card" aria-label="Zawartość kuchni">
       <div class="list-top">
         <div class="mode-tabs" role="tablist" aria-label="Widok kuchni">
-          <button type="button" id="tab-fridge" class="mode-tab is-active" role="tab" aria-selected="true">
+          <button type="button" id="tab-fridge" class="mode-tab is-active" role="tab" aria-selected="true" aria-controls="fridge-view">
             <span>Twoja lodówka</span>
             <span id="tab-fridge-count" class="tab-badge">0</span>
           </button>
-          <button type="button" id="tab-shopping" class="mode-tab" role="tab" aria-selected="false">
+          <button type="button" id="tab-shopping" class="mode-tab" role="tab" aria-selected="false" aria-controls="shopping-view">
             <span>Na zakupy</span>
             <span id="tab-shopping-count" class="tab-badge">0</span>
           </button>
@@ -219,7 +261,7 @@
       </div>
 
       <!-- Widok 1: Lodówka -->
-      <div id="fridge-view">
+      <div id="fridge-view" role="tabpanel" aria-labelledby="tab-fridge">
         <h2 id="list-heading" class="sr-only">Twoja lodówka</h2>
         <p id="list-subtitle" class="list-subtitle">Posortowane od najbardziej pilnych</p>
 
@@ -228,20 +270,19 @@
           <button type="button" class="filter-pill is-active" data-filter="all" role="tab" aria-selected="true">
             Wszystkie <span id="count-all" class="pill-count">0</span>
           </button>
-          <button type="button" class="filter-pill" data-filter="urgent" role="tab" aria-selected="false">
+          <button type="button" class="filter-pill filter-pill-urgent" data-filter="urgent" role="tab" aria-selected="false">
             <span class="dot dot-urgent"></span>Pilne <span id="count-urgent" class="pill-count">0</span>
           </button>
-          <button type="button" class="filter-pill" data-filter="warning" role="tab" aria-selected="false">
+          <button type="button" class="filter-pill filter-pill-warning" data-filter="warning" role="tab" aria-selected="false">
             <span class="dot dot-warning"></span>2–3 dni <span id="count-warning" class="pill-count">0</span>
           </button>
-          <button type="button" class="filter-pill" data-filter="ok" role="tab" aria-selected="false">
+          <button type="button" class="filter-pill filter-pill-ok" data-filter="ok" role="tab" aria-selected="false">
             <span class="dot dot-ok"></span>Świeże <span id="count-ok" class="pill-count">0</span>
           </button>
         </div>
 
-        <!-- Szukaj na liście (widoczne od 4+ produktów) -->
         <div id="filter-bar" class="search-bar" hidden>
-          <svg class="search-icon ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="search-icon ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7"></circle>
             <path d="m20 20-3.5-3.5"></path>
           </svg>
@@ -255,7 +296,6 @@
           >
         </div>
 
-        <!-- Wyróżniona sekcja "Priorytet na dziś" (gdy coś wygasa dziś/jutro/po dacie) -->
         <div id="priority-section" class="priority-box" hidden>
           <div class="section-banner section-banner-urgent">
             <span class="banner-title">Zjedz w pierwszej kolejności</span>
@@ -264,7 +304,6 @@
           <ul id="priority-list" class="product-list" aria-live="polite"></ul>
         </div>
 
-        <!-- Sekcja pozostałych produktów -->
         <div id="regular-section" hidden>
           <div id="regular-banner" class="section-banner" hidden>
             <span class="banner-title">Spokojnie w lodówce</span>
@@ -278,14 +317,15 @@
           <p class="empty-desc">
             Podyktuj jednym ciągiem, np. <code>Szynka do 12 grudnia chleb jutro</code>.
           </p>
-          <button type="button" id="btn-demo-items" class="btn btn-secondary btn-sm">
+          <button type="button" id="btn-demo-items" class="btn btn-primary btn-sm">
             Wstaw 3 przykładowe produkty
           </button>
         </div>
       </div>
 
       <!-- Widok 2: Mini-lista "Na zakupy" -->
-      <div id="shopping-view" class="shopping-view" hidden>
+      <div id="shopping-view" class="shopping-view" role="tabpanel" aria-labelledby="tab-shopping" hidden>
+        <h2 class="sr-only">Lista na zakupy</h2>
         <p class="list-subtitle">Produkty dodane po zjedzeniu albo wpisane przed wyjściem do sklepu.</p>
         <form id="shopping-form" class="shopping-add-row" novalidate>
           <label class="sr-only" for="shopping-input">Dodaj produkt do kupienia</label>
@@ -293,7 +333,7 @@
             type="text"
             id="shopping-input"
             class="search-input shopping-input"
-            maxlength="80"
+            maxlength="240"
             placeholder="Co dokupić? np. Mleko, Jajka…"
             autocomplete="off"
           >
@@ -334,20 +374,25 @@
     </div>
   </footer>
 
-  <!-- Pasek Cofnij + Szybki skrót "+ Na zakupy" (Undo Toast - 5 sekund) -->
+  <!-- Pasek Cofnij + Szybki skrót "+ Na zakupy" -->
   <div id="undo-toast" class="toast" hidden role="status" aria-live="polite">
     <span id="toast-message" class="toast-message"></span>
     <div class="toast-actions">
       <button type="button" id="toast-shop-btn" class="toast-shop-btn" hidden>+ Na zakupy</button>
       <button type="button" id="toast-undo-btn" class="toast-undo-btn" hidden>Cofnij</button>
+      <button type="button" id="toast-close-btn" class="toast-close-btn" aria-label="Zamknij powiadomienie" title="Zamknij">
+        <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12"></path>
+        </svg>
+      </button>
     </div>
   </div>
 
-  <!-- Modal / Bottom Sheet: Edycja produktu + akcje kuchenne -->
+  <!-- Modal / Bottom Sheet: Edycja produktu -->
   <dialog id="edit-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-dialog-title">
-    <form id="edit-form" class="modal-card" method="dialog">
+    <form id="edit-form" class="modal-card" method="dialog" novalidate>
       <div class="sheet-handle" aria-hidden="true"></div>
-      <h1 id="edit-dialog-title" class="modal-title">Edytuj produkt</h1>
+      <h2 id="edit-dialog-title" class="modal-title">Edytuj produkt</h2>
       <div class="modal-field">
         <label for="edit-name-input" class="modal-label">Nazwa produktu</label>
         <input type="text" id="edit-name-input" class="modal-input" maxlength="80" required autofocus>
@@ -362,7 +407,7 @@
         <button type="button" class="pill-chip" data-edit-offset="1">+1 dzień</button>
         <button type="button" class="pill-chip" data-edit-offset="7">+7 dni</button>
       </div>
-      <p id="edit-error" class="modal-error" hidden></p>
+      <p id="edit-error" class="modal-error" hidden role="alert"></p>
       <div class="modal-actions">
         <button type="button" id="edit-cancel-btn" class="btn btn-secondary">Anuluj</button>
         <button type="submit" class="btn btn-primary">Zapisz zmiany</button>
@@ -374,7 +419,7 @@
   <dialog id="ics-dialog" class="modal-dialog" closedby="any" aria-labelledby="ics-dialog-title">
     <div class="modal-card">
       <div class="sheet-handle" aria-hidden="true"></div>
-      <h1 id="ics-dialog-title" class="modal-title">Dodaj do Kalendarza (.ics)</h1>
+      <h2 id="ics-dialog-title" class="modal-title">Dodaj do Kalendarza (.ics)</h2>
       <p id="ics-dialog-desc" class="modal-desc"></p>
       <fieldset class="radio-group">
         <legend class="modal-label">Kiedy przypomnieć o 17:00?</legend>
@@ -406,7 +451,7 @@
   <dialog id="import-dialog" class="modal-dialog" closedby="closerequest" aria-labelledby="import-dialog-title">
     <div class="modal-card">
       <div class="sheet-handle" aria-hidden="true"></div>
-      <h1 id="import-dialog-title" class="modal-title">Otrzymano listę produktów</h1>
+      <h2 id="import-dialog-title" class="modal-title">Otrzymano listę produktów</h2>
       <p id="import-summary" class="modal-desc"></p>
       <ul id="import-preview-list" class="import-preview-list"></ul>
       <div class="modal-actions modal-actions-stack">
@@ -421,7 +466,7 @@
   <dialog id="info-dialog" class="modal-dialog" closedby="any" aria-labelledby="info-dialog-title">
     <div class="modal-card">
       <div class="sheet-handle" aria-hidden="true"></div>
-      <h1 id="info-dialog-title" class="modal-title">Informacja</h1>
+      <h2 id="info-dialog-title" class="modal-title">Informacja</h2>
       <p id="info-dialog-body" class="modal-desc"></p>
       <div id="info-share-box" class="modal-field" hidden>
         <label for="info-share-url" class="modal-label">Link do skopiowania</label>
@@ -437,7 +482,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js"></script>
-  <!-- Cloudflare Web Analytics --><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "209c3c25d3b94ba386d7ab4ffce0e300"}'></script><!-- End Cloudflare Web Analytics -->
+  <script type="module" src="/js/app.js?v=5"></script>
+  <!-- Cloudflare Web Analytics --><script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "209c3c25d3b94ba386d7ab4ffce0e300"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

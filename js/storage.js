@@ -175,7 +175,7 @@ export function savePrefs(patch) {
       window.localStorage.setItem(PREFS_KEY, JSON.stringify(next));
     }
   } catch {
-    // Tryb awaryjny
+    storageFallbackActive = true;
   }
   return next;
 }
@@ -210,7 +210,7 @@ export function saveStats(stats) {
       window.localStorage.setItem(STATS_KEY, JSON.stringify(next));
     }
   } catch {
-    // Tryb awaryjny
+    storageFallbackActive = true;
   }
   return next;
 }
@@ -257,7 +257,7 @@ export function saveShoppingList(list) {
       window.localStorage.setItem(SHOPPING_KEY, JSON.stringify(clean));
     }
   } catch {
-    // Tryb awaryjny
+    storageFallbackActive = true;
   }
   return clean;
 }

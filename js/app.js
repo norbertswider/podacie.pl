@@ -1,6 +1,6 @@
 /**
  * @file app.js
- * Główny kontroler UI aplikacji podacie.pl ("Ciepła Kuchnia").
+ * Główny kontroler UI aplikacji podacie.pl ("Pyszne/UberEats × Ciepła Kuchnia").
  * Bezpieczeństwo: zero innerHTML / outerHTML / insertAdjacentHTML / eval.
  */
 
@@ -8,7 +8,7 @@ import {
   addDays,
   formatDisplayDate,
   formatPolishTodayLong,
-  getFoodIcon,
+  getFoodMeta,
   getLocalToday,
   getProductStatus,
   parseBatchInput,
@@ -38,6 +38,7 @@ import { renderListToPng } from './export-png.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const LONG_NO_DATE_THRESHOLD = 40;
+const MAX_SHOPPING_ITEMS = 100;
 const NO_DATE_GUIDANCE_MSG =
   "Nie rozpoznałem daty — podaj np. 'Szynka 12 grudnia, Chleb jutro' albo kliknij datę poniżej";
 
@@ -46,8 +47,8 @@ let products = [];
 let shoppingList = [];
 let prefs = loadPrefs();
 let stats = loadStats();
-let activeMode = 'fridge'; // 'fridge' | 'shopping'
-let activeFilter = 'all'; // 'all' | 'urgent' | 'warning' | 'ok'
+let activeMode = 'fridge';
+let activeFilter = 'all';
 let lastDeleted = null;
 let toastTimerId = null;
 let deferredInstallPrompt = null;
@@ -55,20 +56,32 @@ let pendingIcsItems = [];
 let pendingImportItems = [];
 let editingProductId = null;
 let fallbackIcsBlobUrl = null;
+let fxParticles = [];
+let fxRafId = null;
 
 // Referencje DOM
 const els = {
+  fxCanvas: document.getElementById('fx-canvas'),
+  brandMark: document.querySelector('.brand-mark'),
+
   addForm: document.getElementById('add-form'),
   productInput: document.getElementById('product-input'),
   manualDateInput: document.getElementById('manual-date-input'),
+  manualDateLabel: document.getElementById('manual-date-label'),
   livePreview: document.getElementById('live-preview'),
   inputGuidance: document.getElementById('input-guidance'),
   addSubmitBtn: document.getElementById('add-submit-btn'),
   quickDateBtns: document.querySelectorAll('.quick-dates [data-offset]'),
 
   savedHeaderText: document.getElementById('saved-header-text'),
+  heroRankBadge: document.getElementById('hero-rank-badge'),
+  heroHeadline: document.getElementById('hero-headline'),
+  heroSubline: document.getElementById('hero-subline'),
+  heroSavedPln: document.getElementById('hero-saved-pln'),
+  heroUrgentCount: document.getElementById('hero-urgent-count'),
   scoreHeadline: document.getElementById('score-headline'),
   scoreSubline: document.getElementById('score-subline'),
+  levelProgressFill: document.getElementById('level-progress-fill'),
 
   tabFridge: document.getElementById('tab-fridge'),
   tabShopping: document.getElementById('tab-shopping'),
@@ -112,6 +125,7 @@ const els = {
   themeToggleBtn: document.getElementById('theme-toggle-btn'),
   themeLabel: document.getElementById('theme-label'),
   themeMeta: document.querySelector('meta[name="color-scheme"]'),
+  themeColorMetas: document.querySelectorAll('meta[name="theme-color"]'),
   offlinePill: document.getElementById('offline-pill'),
 
   installBanner: document.getElementById('install-banner'),
@@ -120,11 +134,13 @@ const els = {
   installDismissBtn: document.getElementById('install-dismiss-btn'),
   statusBanner: document.getElementById('status-banner'),
   printDate: document.getElementById('print-date'),
+  printTitleLabel: document.getElementById('print-title-label'),
 
   toast: document.getElementById('undo-toast'),
   toastMessage: document.getElementById('toast-message'),
   toastShopBtn: document.getElementById('toast-shop-btn'),
   toastUndoBtn: document.getElementById('toast-undo-btn'),
+  toastCloseBtn: document.getElementById('toast-close-btn'),
 
   editDialog: document.getElementById('edit-dialog'),
   editForm: document.getElementById('edit-form'),
@@ -161,6 +177,89 @@ const els = {
   infoCloseBtn: document.getElementById('info-close-btn'),
 };
 
+function launchFireworks(originElement = null) {
+  try {
+    if (!els.fxCanvas) return;
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+    const ctx = els.fxCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    els.fxCanvas.width = Math.floor(w * dpr);
+    els.fxCanvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    let cx = w * 0.5;
+    let cy = h * 0.35;
+    if (originElement && typeof originElement.getBoundingClientRect === 'function') {
+      const rect = originElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        cx = rect.left + rect.width / 2;
+        cy = rect.top + rect.height / 2;
+      }
+    }
+
+    const palette = ['#3CC154', '#FF5A4E', '#F5A623', '#38BDF8', '#A855F7', '#FDE047'];
+    for (let i = 0; i < 28; i += 1) {
+      const angle = (Math.PI * 2 * i) / 28 + (Math.random() - 0.5) * 0.35;
+      const speed = 2.4 + Math.random() * 4.8;
+      fxParticles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 2.2,
+        size: 4 + Math.random() * 4,
+        color: palette[i % palette.length],
+        alpha: 1,
+        rotation: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 0.25,
+      });
+    }
+
+    if (!fxRafId) {
+      const step = () => {
+        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        fxParticles = fxParticles.filter((p) => p.alpha > 0.04);
+        for (const p of fxParticles) {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.16;
+          p.vx *= 0.985;
+          p.rotation += p.vr;
+          p.alpha -= 0.02;
+
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, p.alpha);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.68);
+          ctx.restore();
+        }
+        if (fxParticles.length > 0) {
+          fxRafId = window.requestAnimationFrame(step);
+        } else {
+          ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+          fxRafId = null;
+        }
+      };
+      fxRafId = window.requestAnimationFrame(step);
+    }
+  } catch {
+    // Brak wsparcia animacji nie wpływa na działanie apki
+  }
+}
+
+function pulseBrandMark() {
+  if (!els.brandMark) return;
+  els.brandMark.classList.add('is-pulsing');
+  setTimeout(() => els.brandMark.classList.remove('is-pulsing'), 380);
+}
+
 function createSvgIcon(kind) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
@@ -171,6 +270,8 @@ function createSvgIcon(kind) {
   svg.setAttribute('aria-hidden', 'true');
 
   if (kind === 'check') {
+    svg.setAttribute('width', '15');
+    svg.setAttribute('height', '15');
     svg.setAttribute('class', 'ui-icon ui-icon-sm');
     svg.setAttribute('stroke-width', '2.8');
     const poly = document.createElementNS(SVG_NS, 'polyline');
@@ -179,8 +280,26 @@ function createSvgIcon(kind) {
     return svg;
   }
 
-  svg.setAttribute('class', 'ui-icon');
-  svg.setAttribute('stroke-width', '1.85');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('class', 'ui-icon ui-icon-row');
+  svg.setAttribute('stroke-width', '1.9');
+
+  if (kind === 'close') {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', 'M18 6 6 18M6 6l12 12');
+    svg.appendChild(p);
+    return svg;
+  }
+
+  if (kind === 'freeze') {
+    const p1 = document.createElementNS(SVG_NS, 'path');
+    p1.setAttribute('d', 'M12 2v20M2 12h20');
+    const p2 = document.createElementNS(SVG_NS, 'path');
+    p2.setAttribute('d', 'm17 7-5 5-5-5M7 17l5-5 5 5');
+    svg.append(p1, p2);
+    return svg;
+  }
 
   if (kind === 'calendar') {
     const rect = document.createElementNS(SVG_NS, 'rect');
@@ -262,25 +381,54 @@ function updateStatusBanner() {
   }
 }
 
-function renderStats() {
+function renderStats(urgentCount = 0) {
   const count = stats.savedCount;
   const pln = count * ESTIMATED_ITEM_VALUE_PLN;
+
   els.savedHeaderText.textContent = count > 0 ? `Uratowano: ${count} (~${pln} zł)` : 'Uratowano: 0';
-  if (count === 0) {
-    els.scoreHeadline.textContent = '0 uratowanych produktów';
-    els.scoreSubline.textContent = 'Każdy zjedzony produkt na czas to ~12 zł w kieszeni.';
-  } else {
-    const word = count === 1 ? 'uratowany produkt' : count >= 2 && count <= 4 ? 'uratowane produkty' : 'uratowanych produktów';
-    els.scoreHeadline.textContent = `${count} ${word} (~${pln} zł)`;
-    els.scoreSubline.textContent = 'Świetnie Ci idzie — zero marnowania w kuchni!';
+  els.heroSavedPln.textContent = `${pln} zł`;
+  els.heroUrgentCount.textContent = String(urgentCount);
+
+  let rank = '🥗 Młody Oszczędzacz';
+  let nextGoal = 5;
+  if (count >= 25) {
+    rank = '👑 Mistrz Zero Waste';
+    nextGoal = 50;
+  } else if (count >= 10) {
+    rank = '🔥 Pogromca Marnowania';
+    nextGoal = 25;
+  } else if (count >= 5) {
+    rank = '👨‍🍳 Szef Kuchni';
+    nextGoal = 10;
   }
+  els.heroRankBadge.textContent = rank;
+
+  if (products.length === 0) {
+    els.heroHeadline.textContent = 'Zero wyrzuconego jedzenia';
+    els.heroSubline.textContent = 'Wpisz lub podyktuj produkty ciągiem, a resztę ułożymy automatycznie.';
+  } else if (urgentCount > 0) {
+    els.heroHeadline.textContent =
+      urgentCount === 1 ? 'Masz 1 pilny produkt do zjedzenia!' : `Masz ${urgentCount} pilne produkty na dziś/jutro!`;
+    els.heroSubline.textContent = 'Kliknij kółko po zjedzeniu albo zamroź na +30 dni jednym ruchem.';
+  } else {
+    els.heroHeadline.textContent = 'Twoja lodówka lśni świeżością!';
+    els.heroSubline.textContent = 'Wszystkie produkty mają bezpieczny zapas czasu.';
+  }
+
+  const word = count === 1 ? 'uratowany produkt' : count >= 2 && count <= 4 ? 'uratowane produkty' : 'uratowanych produktów';
+  els.scoreHeadline.textContent = `${count} ${word} (~${pln} zł)`;
+  const left = Math.max(0, nextGoal - count);
+  els.scoreSubline.textContent =
+    left > 0 ? `Jeszcze ${left} do kolejnej rangi kuchni!` : 'Osiągnięto najwyższy poziom kuchni!';
+
+  const pct = Math.min(100, Math.round((count / nextGoal) * 100));
+  els.levelProgressFill.className = `level-fill ${getFreshnessWidthClass(Math.max(8, pct))}`;
 }
 
 function commitProducts() {
   saveProducts(products);
   saveStats(stats);
   updateStatusBanner();
-  renderStats();
   renderList();
 }
 
@@ -297,9 +445,11 @@ function showToast(message, options = {}) {
   if (shopName) {
     els.toastShopBtn.hidden = false;
     els.toastShopBtn.onclick = () => {
-      addShoppingItem(shopName);
+      const added = addShoppingItems(shopName, { silent: true });
       els.toastShopBtn.hidden = true;
-      els.toastMessage.textContent = `Dodano „${shopName}” na zakupy`;
+      els.toastMessage.textContent = added > 0
+        ? `Dodano „${shopName}” na zakupy`
+        : `„${shopName}” już jest na zakupach`;
     };
   } else {
     els.toastShopBtn.hidden = true;
@@ -331,9 +481,6 @@ function hideToast() {
   els.toastUndoBtn.onclick = null;
 }
 
-/**
- * Podgląd na żywo z dokładną liczbą rozpoznanych produktów oraz ochroną przed długim tekstem bez daty (Bug 4).
- */
 function renderLivePreview() {
   const raw = els.productInput.value;
   const trimmed = raw.trim();
@@ -356,7 +503,6 @@ function renderLivePreview() {
   const validEntries = entries.filter((e) => e.status === 'valid' && e.name && e.date);
   const invalidEntries = entries.filter((e) => e.status === 'invalid');
 
-  // Bug 4: długi tekst (> 40 znaków) bez rozpoznanej daty -> wyraźna podpowiedź, zero cichego "Dziś"
   if (trimmed.length > LONG_NO_DATE_THRESHOLD && validEntries.length === 0 && invalidEntries.length === 0) {
     els.inputGuidance.textContent = NO_DATE_GUIDANCE_MSG;
     els.inputGuidance.hidden = false;
@@ -382,7 +528,7 @@ function renderLivePreview() {
       chip.classList.add('is-valid');
       const status = getProductStatus(entry.date);
       const labelName = entry.name || 'Produkt';
-      const icon = getFoodIcon(labelName);
+      const { icon } = getFoodMeta(labelName);
       chip.textContent = `${icon} ${labelName} → ${status.label} (${status.displayDate})`;
     } else if (entry.status === 'missing-date') {
       chip.classList.add('is-missing');
@@ -398,9 +544,6 @@ function renderLivePreview() {
   els.livePreview.append(summary, chipsWrap);
 }
 
-/**
- * Dodaje przetworzone wpisy do listy produktów (z twardą blokadą przy długim tekście bez daty).
- */
 function handleAddSubmit(event) {
   event.preventDefault();
   const raw = els.productInput.value.trim();
@@ -448,6 +591,8 @@ function handleAddSubmit(event) {
 
   products.push(...toAdd);
   commitProducts();
+  pulseBrandMark();
+  launchFireworks(els.addSubmitBtn);
 
   const leftover = [...missingDateItems, ...invalidItems].map((e) => e.raw);
   els.productInput.value = leftover.join(', ');
@@ -460,9 +605,6 @@ function handleAddSubmit(event) {
   }
 }
 
-/**
- * Dopina datę klikniętą z przycisku do pozycji bez daty i od razu dodaje.
- */
 function applyQuickDateIso(isoDate) {
   if (!isValidIsoDate(isoDate)) return;
   const displayDate = formatDisplayDate(isoDate);
@@ -497,6 +639,15 @@ function applyQuickDateIso(isoDate) {
   }
 }
 
+function updateExportButtonsState() {
+  const hasFridgeItems = products.length > 0;
+  const hasActivePrintItems = activeMode === 'shopping' ? shoppingList.length > 0 : hasFridgeItems;
+  els.btnExportIcs.disabled = !hasFridgeItems;
+  els.btnShareLink.disabled = !hasFridgeItems;
+  els.btnExportPng.disabled = !hasFridgeItems;
+  els.btnExportPdf.disabled = !hasActivePrintItems;
+}
+
 function setActiveMode(mode) {
   activeMode = mode === 'shopping' ? 'shopping' : 'fridge';
   const isFridge = activeMode === 'fridge';
@@ -506,6 +657,7 @@ function setActiveMode(mode) {
   els.tabShopping.setAttribute('aria-selected', !isFridge ? 'true' : 'false');
   els.fridgeView.hidden = !isFridge;
   els.shoppingView.hidden = isFridge;
+  updateExportButtonsState();
 }
 
 function setActiveFilter(filterName) {
@@ -530,7 +682,6 @@ function buildProductRow(item, status) {
   const li = document.createElement('li');
   li.className = `product-card level-${status.level}`;
 
-  // Okrągły checkbox po lewej (1 klik ✓ -> Zjedzone)
   const doneBtn = document.createElement('button');
   doneBtn.type = 'button';
   doneBtn.className = 'check-btn';
@@ -540,13 +691,13 @@ function buildProductRow(item, status) {
   ring.className = 'check-ring';
   ring.appendChild(createSvgIcon('check'));
   doneBtn.appendChild(ring);
-  doneBtn.addEventListener('click', () => removeSingleProduct(item.id));
+  doneBtn.addEventListener('click', (ev) => removeSingleProduct(item.id, ev.currentTarget));
 
-  // Ikonka kategorii jedzenia
+  const foodMeta = getFoodMeta(item.name);
   const foodBadge = document.createElement('span');
-  foodBadge.className = 'food-badge';
+  foodBadge.className = `food-badge cat-${item.tag === 'frozen' ? 'frozen' : foodMeta.category}`;
   foodBadge.setAttribute('aria-hidden', 'true');
-  foodBadge.textContent = item.tag === 'frozen' ? '❄️' : getFoodIcon(item.name);
+  foodBadge.textContent = item.tag === 'frozen' ? '❄️' : foodMeta.icon;
 
   const infoDiv = document.createElement('div');
   infoDiv.className = 'product-info';
@@ -580,7 +731,6 @@ function buildProductRow(item, status) {
   }
   meta.append(dateSpan);
 
-  // Pasek świeżości
   const track = document.createElement('div');
   track.className = 'fresh-track';
   track.setAttribute('aria-hidden', 'true');
@@ -593,15 +743,14 @@ function buildProductRow(item, status) {
   const actions = document.createElement('div');
   actions.className = 'product-actions';
 
-  // Szybkie zamrożenie 1-klik (+30 dni) dla jeszcze nie zamrożonych
   if (item.tag !== 'frozen') {
     const freezeBtn = document.createElement('button');
     freezeBtn.type = 'button';
-    freezeBtn.className = 'row-icon-btn';
+    freezeBtn.className = 'row-icon-btn row-icon-btn-frost';
     freezeBtn.title = `Zamroź ${item.name} (+30 dni)`;
     freezeBtn.setAttribute('aria-label', `Zamroź ${item.name} na 30 dni`);
-    freezeBtn.textContent = '❄️';
-    freezeBtn.addEventListener('click', () => quickFreezeProduct(item.id));
+    freezeBtn.appendChild(createSvgIcon('freeze'));
+    freezeBtn.addEventListener('click', (ev) => quickFreezeProduct(item.id, ev.currentTarget));
     actions.appendChild(freezeBtn);
   }
 
@@ -626,9 +775,6 @@ function buildProductRow(item, status) {
   return li;
 }
 
-/**
- * Renderuje listę lodówki (z sekcją "Priorytet na dziś" + "Spokojnie w lodówce").
- */
 function renderList() {
   const sorted = getSortedProducts();
   const query = els.filterInput.value.trim().toLowerCase();
@@ -647,6 +793,8 @@ function renderList() {
     return { item, status };
   });
 
+  renderStats(urgentCount);
+
   els.tabFridgeCount.textContent = String(sorted.length);
   els.countAll.textContent = String(sorted.length);
   els.countUrgent.textContent = String(urgentCount);
@@ -655,12 +803,7 @@ function renderList() {
 
   els.btnClearExpired.hidden = expiredCount === 0;
   els.filterBar.hidden = sorted.length < 4;
-
-  const hasItems = sorted.length > 0;
-  els.btnExportIcs.disabled = !hasItems;
-  els.btnShareLink.disabled = !hasItems;
-  els.btnExportPng.disabled = !hasItems;
-  els.btnExportPdf.disabled = !hasItems;
+  updateExportButtonsState();
 
   const visible = enriched.filter(({ item, status }) => {
     if (activeFilter !== 'all' && status.level !== activeFilter) return false;
@@ -727,10 +870,7 @@ function renderList() {
   }
 }
 
-/**
- * Szybkie zamrożenie produktu (+30 dni od dziś lub obecnej daty).
- */
-function quickFreezeProduct(id) {
+function quickFreezeProduct(id, triggerEl = null) {
   const prev = products.find((p) => p.id === id);
   if (!prev) return;
 
@@ -741,6 +881,7 @@ function quickFreezeProduct(id) {
 
   products = products.map((p) => (p.id === id ? { ...p, date: nextIso, tag: 'frozen' } : p));
   commitProducts();
+  launchFireworks(triggerEl);
 
   showToast(`Zamrożono ${prev.name} do ${formatDisplayDate(nextIso)}`, {
     undoHandler: () => {
@@ -750,10 +891,7 @@ function quickFreezeProduct(id) {
   });
 }
 
-/**
- * Usuwa pojedynczy produkt (z naliczeniem statystyki "Uratowano", "+ Na zakupy" i "Cofnij").
- */
-function removeSingleProduct(id) {
+function removeSingleProduct(id, triggerEl = null) {
   const target = products.find((p) => p.id === id);
   if (!target) return;
 
@@ -761,6 +899,8 @@ function removeSingleProduct(id) {
   products = products.filter((p) => p.id !== id);
   if (!wasExpired) {
     stats.savedCount += 1;
+    launchFireworks(triggerEl);
+    pulseBrandMark();
   } else {
     stats.wastedCount += 1;
   }
@@ -805,12 +945,10 @@ function clearExpiredProducts() {
   });
 }
 
-/**
- * Mini-lista zakupów ("Na zakupy").
- */
 function renderShoppingList() {
   els.tabShoppingCount.textContent = String(shoppingList.length);
   els.shoppingList.replaceChildren();
+  updateExportButtonsState();
 
   if (shoppingList.length === 0) {
     els.shoppingEmpty.hidden = false;
@@ -825,7 +963,7 @@ function renderShoppingList() {
   const frag = document.createDocumentFragment();
   for (const item of shoppingList) {
     const li = document.createElement('li');
-    li.className = `product-card${item.checked ? ' shopping-item-done' : ''}`;
+    li.className = `product-card shopping-card${item.checked ? ' shopping-item-done' : ''}`;
 
     const checkBtn = document.createElement('button');
     checkBtn.type = 'button';
@@ -838,13 +976,15 @@ function renderShoppingList() {
     checkBtn.addEventListener('click', () => {
       shoppingList = shoppingList.map((s) => (s.id === item.id ? { ...s, checked: !s.checked } : s));
       saveShoppingList(shoppingList);
+      updateStatusBanner();
       renderShoppingList();
     });
 
+    const foodMeta = getFoodMeta(item.name);
     const foodBadge = document.createElement('span');
-    foodBadge.className = 'food-badge';
+    foodBadge.className = `food-badge cat-${foodMeta.category}`;
     foodBadge.setAttribute('aria-hidden', 'true');
-    foodBadge.textContent = getFoodIcon(item.name);
+    foodBadge.textContent = foodMeta.icon;
 
     const infoDiv = document.createElement('div');
     infoDiv.className = 'product-info';
@@ -861,18 +1001,22 @@ function renderShoppingList() {
     toFridgeBtn.className = 'btn btn-secondary btn-sm';
     toFridgeBtn.title = `Kupione — wrzuć ${item.name} do lodówki (+7 dni)`;
     toFridgeBtn.textContent = '→ Lodówka';
-    toFridgeBtn.addEventListener('click', () => {
-      if (products.length < MAX_PRODUCTS) {
-        products.push({
-          id: createProductId(),
-          name: item.name,
-          date: toIsoDate(addDays(getLocalToday(), 7)),
-          createdAt: Date.now(),
-        });
-        commitProducts();
+    toFridgeBtn.addEventListener('click', (ev) => {
+      if (products.length >= MAX_PRODUCTS) {
+        showToast(`Lodówka jest pełna (limit ${MAX_PRODUCTS} produktów).`);
+        return;
       }
+      products.push({
+        id: createProductId(),
+        name: item.name,
+        date: toIsoDate(addDays(getLocalToday(), 7)),
+        createdAt: Date.now(),
+      });
+      commitProducts();
+      launchFireworks(ev.currentTarget);
       shoppingList = shoppingList.filter((s) => s.id !== item.id);
       saveShoppingList(shoppingList);
+      updateStatusBanner();
       renderShoppingList();
       showToast(`Przeniesiono „${item.name}” do lodówki (+7 dni)`);
     });
@@ -881,10 +1025,11 @@ function renderShoppingList() {
     delBtn.type = 'button';
     delBtn.className = 'row-icon-btn';
     delBtn.setAttribute('aria-label', `Usuń ${item.name} z zakupów`);
-    delBtn.textContent = '✕';
+    delBtn.appendChild(createSvgIcon('close'));
     delBtn.addEventListener('click', () => {
       shoppingList = shoppingList.filter((s) => s.id !== item.id);
       saveShoppingList(shoppingList);
+      updateStatusBanner();
       renderShoppingList();
     });
 
@@ -895,19 +1040,50 @@ function renderShoppingList() {
   els.shoppingList.appendChild(frag);
 }
 
-function addShoppingItem(rawName) {
-  const name = sanitizeProductName(rawName);
-  if (!name) return;
-  const exists = shoppingList.some((s) => s.name.toLowerCase() === name.toLowerCase());
-  if (exists) return;
-  shoppingList.unshift({ id: createProductId(), name, checked: false });
-  saveShoppingList(shoppingList);
-  renderShoppingList();
+function addShoppingItems(rawInput, { silent = false } = {}) {
+  const parts = String(rawInput)
+    .split(/\r?\n|;|,/)
+    .map((p) => sanitizeProductName(p))
+    .filter(Boolean);
+
+  if (parts.length === 0) return 0;
+
+  let added = 0;
+  let duplicateHits = 0;
+  let limitHit = false;
+
+  for (const name of parts) {
+    if (shoppingList.length >= MAX_SHOPPING_ITEMS) {
+      limitHit = true;
+      break;
+    }
+    const exists = shoppingList.some((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (exists) {
+      duplicateHits += 1;
+      continue;
+    }
+    shoppingList.unshift({ id: createProductId(), name, checked: false });
+    added += 1;
+  }
+
+  if (added > 0) {
+    saveShoppingList(shoppingList);
+    updateStatusBanner();
+    renderShoppingList();
+  }
+
+  if (!silent) {
+    if (limitHit) {
+      showToast(`Osiągnięto limit ${MAX_SHOPPING_ITEMS} pozycji na liście zakupów.`);
+    } else if (added === 0 && duplicateHits > 0) {
+      showToast('Ten produkt jest już na liście zakupów.');
+    } else if (added > 1) {
+      showToast(`Dodano na zakupy: ${added} poz.`);
+    }
+  }
+  return added;
 }
 
-/**
- * Edycja produktu w bezpiecznym modalu + Zamroź / Otwarte.
- */
 function openEditDialog(item) {
   editingProductId = item.id;
   els.editNameInput.value = item.name;
@@ -950,9 +1126,6 @@ function handleEditSubmit(event) {
   showToast(`Zaktualizowano: ${name}`);
 }
 
-/**
- * Eksport .ics z planami awaryjnymi.
- */
 function openIcsDialog(items) {
   if (!items || items.length === 0) return;
   pendingIcsItems = items;
@@ -992,7 +1165,16 @@ async function confirmIcsExport() {
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(pointer: coarse)').matches;
 
-  if (isTouchLike && file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+  let canShareFile = false;
+  try {
+    canShareFile = Boolean(
+      isTouchLike && file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })
+    );
+  } catch {
+    canShareFile = false;
+  }
+
+  if (canShareFile) {
     try {
       await navigator.share({
         files: [file],
@@ -1089,7 +1271,16 @@ async function handleExportPng() {
     const isTouchLike =
       typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
 
-    if (isTouchLike && file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+    let canSharePng = false;
+    try {
+      canSharePng = Boolean(
+        isTouchLike && file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })
+      );
+    } catch {
+      canSharePng = false;
+    }
+
+    if (canSharePng) {
       try {
         await navigator.share({
           files: [file],
@@ -1126,12 +1317,18 @@ async function handleExportPng() {
   } catch (err) {
     showToast(err && err.message ? err.message : 'Nie udało się wygenerować obrazu PNG.');
   } finally {
-    els.btnExportPng.disabled = products.length === 0;
+    updateExportButtonsState();
   }
 }
 
 function handleExportPdf() {
-  if (products.length === 0) return;
+  const isShopping = activeMode === 'shopping';
+  if (isShopping && shoppingList.length === 0) return;
+  if (!isShopping && products.length === 0) return;
+
+  if (els.printTitleLabel) {
+    els.printTitleLabel.textContent = isShopping ? 'Lista na zakupy' : 'Lista produktów w lodówce';
+  }
   els.printDate.textContent = `Wygenerowano: ${formatPolishTodayLong()}`;
   window.print();
 }
@@ -1140,8 +1337,12 @@ function checkIncomingShareHash() {
   if (!window.location.hash || !window.location.hash.startsWith(HASH_PREFIX)) return;
 
   const decoded = decodeShareHash(window.location.hash);
-  if (window.history && typeof window.history.replaceState === 'function') {
-    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  try {
+    if (window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
+  } catch {
+    // W środowisku o ograniczonym history API ignorujemy błąd czyszczenia URL
   }
 
   if (!decoded.ok) {
@@ -1202,9 +1403,21 @@ function applyTheme(theme) {
   if (theme === 'light' || theme === 'dark') {
     document.documentElement.setAttribute('data-theme', theme);
     if (els.themeMeta) els.themeMeta.setAttribute('content', theme);
+    els.themeColorMetas.forEach((m) => {
+      m.removeAttribute('media');
+      m.setAttribute('content', theme === 'dark' ? '#101512' : '#1B8A3B');
+    });
   } else {
     document.documentElement.removeAttribute('data-theme');
     if (els.themeMeta) els.themeMeta.setAttribute('content', 'light dark');
+    if (els.themeColorMetas[0]) {
+      els.themeColorMetas[0].setAttribute('media', '(prefers-color-scheme: light)');
+      els.themeColorMetas[0].setAttribute('content', '#1B8A3B');
+    }
+    if (els.themeColorMetas[1]) {
+      els.themeColorMetas[1].setAttribute('media', '(prefers-color-scheme: dark)');
+      els.themeColorMetas[1].setAttribute('content', '#101512');
+    }
   }
   const labels = { auto: 'Auto', light: 'Jasny', dark: 'Ciemny' };
   els.themeLabel.textContent = labels[theme] || 'Auto';
@@ -1215,6 +1428,21 @@ function cycleTheme() {
   const next = order[(order.indexOf(prefs.theme) + 1) % order.length];
   prefs = savePrefs({ theme: next });
   applyTheme(next);
+}
+
+function setupTablistKeyboard(containerSelector) {
+  const container = document.querySelector(containerSelector);
+  if (!container) return;
+  container.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const tabs = Array.from(container.querySelectorAll('[role="tab"]'));
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx === -1) return;
+    e.preventDefault();
+    const nextIdx = e.key === 'ArrowRight' ? (idx + 1) % tabs.length : (idx - 1 + tabs.length) % tabs.length;
+    tabs[nextIdx].focus();
+    tabs[nextIdx].click();
+  });
 }
 
 function initInstallBanner() {
@@ -1261,11 +1489,12 @@ function init() {
   shoppingList = loadShoppingList();
   applyTheme(prefs.theme);
   updateStatusBanner();
-  renderStats();
   renderList();
   renderShoppingList();
   initInstallBanner();
   setupDialogLightDismiss();
+  setupTablistKeyboard('.mode-tabs');
+  setupTablistKeyboard('.filter-pills');
   registerServiceWorker();
   checkIncomingShareHash();
 
@@ -1286,6 +1515,18 @@ function init() {
     });
   });
 
+  if (els.manualDateLabel) {
+    els.manualDateLabel.addEventListener('click', () => {
+      try {
+        if (typeof els.manualDateInput.showPicker === 'function') {
+          els.manualDateInput.showPicker();
+        }
+      } catch {
+        // Starsze przeglądarki otwierają natywnie przez etykietę
+      }
+    });
+  }
+
   els.manualDateInput.addEventListener('change', () => {
     if (els.manualDateInput.value) {
       applyQuickDateIso(els.manualDateInput.value);
@@ -1302,7 +1543,7 @@ function init() {
 
   els.filterInput.addEventListener('input', renderList);
   els.btnClearExpired.addEventListener('click', clearExpiredProducts);
-  els.btnDemoItems.addEventListener('click', () => {
+  els.btnDemoItems.addEventListener('click', (ev) => {
     const today = getLocalToday();
     products = [
       { id: createProductId(), name: 'Szynka konserwowa', date: toIsoDate(addDays(today, 0)), createdAt: Date.now() },
@@ -1310,20 +1551,24 @@ function init() {
       { id: createProductId(), name: 'Jogurt grecki', date: toIsoDate(addDays(today, 7)), createdAt: Date.now() },
     ];
     commitProducts();
+    launchFireworks(ev.currentTarget);
     showToast('Dodano 3 przykładowe produkty.');
   });
 
-  // Zakupy
   els.shoppingForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const val = els.shoppingInput.value.trim();
-    if (!val) return;
-    addShoppingItem(val);
-    els.shoppingInput.value = '';
+    if (!val) {
+      els.shoppingInput.focus();
+      return;
+    }
+    const added = addShoppingItems(val);
+    if (added > 0) els.shoppingInput.value = '';
   });
   els.btnClearBought.addEventListener('click', () => {
     shoppingList = shoppingList.filter((s) => !s.checked);
     saveShoppingList(shoppingList);
+    updateStatusBanner();
     renderShoppingList();
   });
 
@@ -1336,6 +1581,7 @@ function init() {
   els.btnExportPdf.addEventListener('click', handleExportPdf);
 
   els.themeToggleBtn.addEventListener('click', cycleTheme);
+  els.toastCloseBtn.addEventListener('click', hideToast);
 
   els.installActionBtn.addEventListener('click', async () => {
     if (!deferredInstallPrompt) return;
@@ -1355,6 +1601,14 @@ function init() {
   });
 
   els.editForm.addEventListener('submit', handleEditSubmit);
+  els.editNameInput.addEventListener('input', () => {
+    els.editError.hidden = true;
+    els.editError.textContent = '';
+  });
+  els.editDateInput.addEventListener('input', () => {
+    els.editError.hidden = true;
+    els.editError.textContent = '';
+  });
   els.editCancelBtn.addEventListener('click', () => closeDialog(els.editDialog));
   els.editFreezeBtn.addEventListener('click', () => {
     const today = getLocalToday();

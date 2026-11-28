@@ -68,17 +68,17 @@ const TRAILING_FILLERS = [
   'wazne', 'wazna', 'wazny', 'termin', 'oraz', 'plus', 'do', 'na', 'i', 'a',
 ];
 
-const FOOD_ICONS = [
-  { icon: '🥛', keywords: ['mleko', 'kefir', 'maslank', 'smietan', 'jogurt', 'twarog', 'twaroz', 'serek', 'skyr', 'ricotta'] },
-  { icon: '🧀', keywords: ['ser', 'mozzarella', 'parmezan', 'cheddar', 'feta', 'gouda', 'camembert', 'maslo', 'margaryn'] },
-  { icon: '🥚', keywords: ['jajk', 'jaja', 'jajo'] },
-  { icon: '🥩', keywords: ['szynk', 'mieso', 'kurczak', 'indyk', 'wolowin', 'wieprzow', 'kielbas', 'parowk', 'kabanos', 'boczek', 'salami', 'pasztet', 'schab', 'poledwic', 'mielone'] },
-  { icon: '🐟', keywords: ['ryb', 'losos', 'sledz', 'tunczyk', 'dorsz', 'makrel', 'pstrag', 'krewet'] },
-  { icon: '🍞', keywords: ['chleb', 'bulk', 'bagietk', 'tost', 'pieczyw', 'rogal', 'tortilla', 'ciasto', 'drozdzowk'] },
-  { icon: '🥬', keywords: ['salat', 'szpinak', 'rukola', 'kapust', 'ogorek', 'pomidor', 'papryk', 'marchew', 'brokul', 'cukini', 'pieczark', 'grzyb', 'cebula', 'warzyw', 'awokado', 'rzodkiew'] },
-  { icon: '🍎', keywords: ['jablk', 'banan', 'truskawk', 'malin', 'borowk', 'jagod', 'pomarancz', 'cytryn', 'winogron', 'gruszk', 'owoc'] },
-  { icon: '🧃', keywords: ['sok', 'woda', 'napoj', 'lemoniad', 'koktajl', 'smoothie', 'kompot', 'piwo', 'wino'] },
-  { icon: '🍲', keywords: ['zupa', 'rosol', 'barszcz', 'pierog', 'nalesnik', 'kotlet', 'hummus', 'sos', 'majonez', 'ketchup', 'musztard', 'tofu'] },
+const FOOD_CATEGORIES = [
+  { icon: '🥛', category: 'dairy', keywords: ['mleko', 'kefir', 'maslank', 'smietan', 'jogurt', 'twarog', 'twaroz', 'serek', 'skyr', 'ricotta'] },
+  { icon: '🧀', category: 'cheese', keywords: ['ser', 'mozzarella', 'parmezan', 'cheddar', 'feta', 'gouda', 'camembert', 'maslo', 'margaryn'] },
+  { icon: '🥚', category: 'egg', keywords: ['jajk', 'jaja', 'jajo'] },
+  { icon: '🥩', category: 'meat', keywords: ['szynk', 'mieso', 'kurczak', 'indyk', 'wolowin', 'wieprzow', 'kielbas', 'parowk', 'kabanos', 'boczek', 'salami', 'pasztet', 'schab', 'poledwic', 'mielone'] },
+  { icon: '🐟', category: 'fish', keywords: ['ryb', 'losos', 'sledz', 'tunczyk', 'dorsz', 'makrel', 'pstrag', 'krewet'] },
+  { icon: '🍞', category: 'bakery', keywords: ['chleb', 'bulk', 'bagietk', 'tost', 'pieczyw', 'rogal', 'tortilla', 'ciasto', 'drozdzowk'] },
+  { icon: '🥬', category: 'veg', keywords: ['salat', 'szpinak', 'rukola', 'kapust', 'ogorek', 'pomidor', 'papryk', 'marchew', 'brokul', 'cukini', 'pieczark', 'grzyb', 'cebula', 'warzyw', 'awokado', 'rzodkiew'] },
+  { icon: '🍎', category: 'fruit', keywords: ['jablk', 'banan', 'truskawk', 'malin', 'borowk', 'jagod', 'pomarancz', 'cytryn', 'winogron', 'gruszk', 'owoc'] },
+  { icon: '🧃', category: 'drink', keywords: ['sok', 'woda', 'napoj', 'lemoniad', 'koktajl', 'smoothie', 'kompot', 'piwo', 'wino'] },
+  { icon: '🍲', category: 'meal', keywords: ['zupa', 'rosol', 'barszcz', 'pierog', 'nalesnik', 'kotlet', 'hummus', 'sos', 'majonez', 'ketchup', 'musztard', 'tofu'] },
 ];
 
 /**
@@ -108,19 +108,28 @@ export function foldPolish(text) {
 }
 
 /**
+ * Zwraca ikonę i kategorię kolorystyczną jedzenia na podstawie lokalnego słownika (zero AI).
+ * @param {string} name
+ * @returns {{ icon: string, category: string }}
+ */
+export function getFoodMeta(name) {
+  if (typeof name !== 'string' || !name.trim()) return { icon: '🥗', category: 'veg' };
+  const folded = foldPolish(name);
+  for (const group of FOOD_CATEGORIES) {
+    for (const kw of group.keywords) {
+      if (folded.includes(kw)) return { icon: group.icon, category: group.category };
+    }
+  }
+  return { icon: '🥗', category: 'veg' };
+}
+
+/**
  * Dopasowuje estetyczną ikonkę jedzenia na podstawie lokalnego słownika (zero AI).
  * @param {string} name
  * @returns {string}
  */
 export function getFoodIcon(name) {
-  if (typeof name !== 'string' || !name.trim()) return '🥗';
-  const folded = foldPolish(name);
-  for (const group of FOOD_ICONS) {
-    for (const kw of group.keywords) {
-      if (folded.includes(kw)) return group.icon;
-    }
-  }
-  return '🥗';
+  return getFoodMeta(name).icon;
 }
 
 export function getLocalToday(now = new Date()) {

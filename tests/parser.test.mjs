@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   cleanProductName,
+  foldPolish,
   getFoodIcon,
+  getFoodMeta,
   getProductStatus,
   parseBatchInput,
   parseSingleEntry,
@@ -18,7 +20,7 @@ const REF_DEC = new Date(2026, 11, 20, 12, 0, 0);
 // Stała data referencyjna: Środa, 2 grudnia 2026
 const REF_WED = new Date(2026, 11, 2, 12, 0, 0);
 
-test('Parser: polskie daty względne i skróty', () => {
+test('Parser: polskie daty względne, liczebniki słowne i skróty', () => {
   assert.deepEqual(
     { name: parseSingleEntry('Jogurt dziś', REF_NOV).name, date: parseSingleEntry('Jogurt dziś', REF_NOV).date },
     { name: 'Jogurt', date: '2026-11-28' }
@@ -26,13 +28,14 @@ test('Parser: polskie daty względne i skróty', () => {
   assert.equal(parseSingleEntry('Kefir jutro', REF_NOV).date, '2026-11-29');
   assert.equal(parseSingleEntry('Masło pojutrze', REF_NOV).date, '2026-11-30');
   assert.equal(parseSingleEntry('Mleko za 4 dni', REF_NOV).date, '2026-12-02');
+  assert.equal(parseSingleEntry('Twaróg za pięć dni', REF_NOV).date, '2026-12-03');
   assert.equal(parseSingleEntry('Ser +7d', REF_NOV).date, '2026-12-05');
   assert.equal(parseSingleEntry('Chleb za tydzień', REF_NOV).date, '2026-12-05');
   assert.equal(parseSingleEntry('Szynka za dwa tygodnie', REF_NOV).date, '2026-12-12');
+  assert.equal(parseSingleEntry('Konserwa za pół roku', REF_NOV).date, '2027-05-28');
 });
 
 test('Parser: dni tygodnia po polsku z odmianami i "przyszłego"', () => {
-  // 28.11.2026 to sobota -> niedziela = 29.11, poniedziałek = 30.11, piątek = 04.12
   assert.equal(parseSingleEntry('Rosół w niedzielę', REF_NOV).date, '2026-11-29');
   assert.equal(parseSingleEntry('Twaróg poniedziałek', REF_NOV).date, '2026-11-30');
   assert.equal(parseSingleEntry('Śledzie do piątku', REF_NOV).date, '2026-12-04');
@@ -65,8 +68,7 @@ test('Parser: dyktowanie głosowe ciągiem bez przecinków i czyszczenie wypełn
   assert.equal(parsedFillers[2].date, '2026-12-05');
 });
 
-test('Parser: potoczne zwroty kuchenne bez AI (koniec tygodnia, zamrożone, otwarte)', () => {
-  // Środa 02.12 -> koniec tygodnia (niedziela) = 06.12, po weekendzie (pon) = 07.12
+test('Parser: potoczne zwroty kuchenne bez AI i ochrona "Dzisiaj kupiłem..."', () => {
   assert.equal(parseSingleEntry('Parówki do końca tygodnia', REF_WED).date, '2026-12-06');
   assert.equal(parseSingleEntry('Pomidory po weekendzie', REF_WED).date, '2026-12-07');
   assert.equal(parseSingleEntry('Sałata za parę dni', REF_WED).date, '2026-12-05');
@@ -80,15 +82,25 @@ test('Parser: potoczne zwroty kuchenne bez AI (koniec tygodnia, zamrożone, otwa
   assert.equal(opened.name, 'Mleko');
   assert.equal(opened.tag, 'opened');
   assert.equal(opened.date, '2026-12-05');
+
+  const spokenIntro = parseBatchInput('Dzisiaj kupiłem dużo zakupów w sklepie i nie podałem żadnej daty', REF_NOV);
+  assert.equal(spokenIntro[0].status, 'missing-date');
 });
 
-test('Parser: długi tekst > 80 znaków przy dyktowaniu i brak daty', () => {
+test('Parser: długi tekst > 80 znaków przy dyktowaniu, data przed nazwą i DD/MM', () => {
   const longText =
     'Kupiłem dziś naprawdę bardzo dużo różnych rzeczy na cały tydzień do mojej wielkiej lodówki w kuchni i nic nie wpisałem jako termin';
   assert.ok(longText.length > 80);
   const res = parseBatchInput(longText, REF_NOV);
   assert.equal(res[0].status, 'missing-date');
   assert.ok(cleanProductName('do tego oraz ważne do bardzo długa nazwa '.repeat(3)).length <= 80);
+
+  const dateFirst = parseBatchInput('12.12 Szynka', REF_NOV);
+  assert.equal(dateFirst[0].name, 'Szynka');
+  assert.equal(dateFirst[0].date, '2026-12-12');
+
+  const slashDate = parseSingleEntry('Serek 14/12', REF_NOV);
+  assert.equal(slashDate.date, '2026-12-14');
 });
 
 test('Parser: nazwy miesięcy po polsku, przełom roku i odrzucanie błędnych dat', () => {
@@ -112,10 +124,11 @@ test('Parser: nazwy miesięcy po polsku, przełom roku i odrzucanie błędnych d
   assert.equal(batch[1].name, 'Woda 1.5l');
 });
 
-test('Ikony jedzenia oraz status sygnalizacji świetlnej', () => {
+test('Ikony/kategorie jedzenia, foldPolish oraz status sygnalizacji świetlnej', () => {
+  assert.equal(foldPolish('Zażółć gęślą jaźń'), 'zazolc gesla jazn');
   assert.equal(getFoodIcon('Mleko 3,2%'), '🥛');
-  assert.equal(getFoodIcon('Szynka parmeńska'), '🥩');
-  assert.equal(getFoodIcon('Chleb żytni'), '🍞');
+  assert.deepEqual(getFoodMeta('Szynka parmeńska'), { icon: '🥩', category: 'meat' });
+  assert.deepEqual(getFoodMeta('Chleb żytni'), { icon: '🍞', category: 'bakery' });
   assert.equal(getProductStatus('2026-11-27', REF_NOV).isExpired, true);
   assert.equal(getProductStatus('2026-11-28', REF_NOV).label, 'Dziś!');
   assert.equal(getProductStatus('2026-11-30', REF_NOV).level, 'warning');
