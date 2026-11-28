@@ -174,3 +174,61 @@ test('Share (#lista=...): kodowanie, dekodowanie oraz odporność na XSS i uszko
   assert.equal(filtered.items.length, 1);
   assert.equal(filtered.items[0].name, 'OK');
 });
+
+test('Silnik polskich słów Zero-AI: zdrobnienia, wypełniacze i "polowy stycznia"', () => {
+  const spoken =
+    'dodaj szyneczke ważną do 12 grudnia i jeszcze mam serek zolty wazny do polowy stycznia';
+  const parsed = parseBatchInput(spoken, REF_NOV);
+  assert.deepEqual(
+    parsed.map((p) => ({ name: p.name, date: p.date, status: p.status })),
+    [
+      { name: 'Szynka', date: '2026-12-12', status: 'valid' },
+      { name: 'Ser żółty', date: '2027-01-15', status: 'valid' },
+    ]
+  );
+
+  assert.equal(cleanProductName('chlebek'), 'Chleb');
+  assert.equal(cleanProductName('bułeczka'), 'Bułka');
+  assert.equal(cleanProductName('bułeczkę'), 'Bułka');
+  assert.equal(cleanProductName('szyneczka'), 'Szynka');
+  assert.equal(cleanProductName('masełko'), 'Masło');
+  assert.equal(cleanProductName('mleczko'), 'Mleko');
+  assert.equal(cleanProductName('jajeczko'), 'Jajko');
+  assert.equal(cleanProductName('jajeczka'), 'Jajka');
+  assert.equal(cleanProductName('twarożek'), 'Twaróg');
+  assert.equal(cleanProductName('bagietke'), 'Bagietka');
+  assert.equal(cleanProductName('cukinię'), 'Cukinia');
+  assert.equal(cleanProductName('kapustę kiszoną'), 'Kapusta kiszona');
+  assert.equal(cleanProductName('dodaj chlebek z masłem'), 'Chleb z masłem');
+  assert.equal(cleanProductName('pierś z kurczaka'), 'Pierś z kurczaka');
+});
+
+test('Silnik polskich słów: ochrona przed fałszywymi trafieniami i kategorie ikon', () => {
+  assert.equal(cleanProductName('serek wiejski'), 'Serek wiejski');
+  assert.equal(cleanProductName('ogórek'), 'Ogórek');
+  assert.equal(cleanProductName('sernik'), 'Sernik');
+  assert.equal(cleanProductName('maślanka'), 'Maślanka');
+  assert.equal(cleanProductName('szynkowar'), 'Szynkowar');
+  assert.equal(cleanProductName('wódka'), 'Wódka');
+  assert.equal(cleanProductName('mleko UHT 3,2%'), 'Mleko UHT 3,2%');
+
+  assert.deepEqual(getFoodMeta('szyneczke'), { icon: '🥩', category: 'meat' });
+  assert.deepEqual(getFoodMeta('Sernik'), { icon: '🍞', category: 'bakery' });
+  assert.notEqual(getFoodMeta('Szynkowar').category, 'meat');
+  assert.deepEqual(getFoodMeta('Serek wiejski'), { icon: '🥛', category: 'dairy' });
+});
+
+test('Parser dat: części miesiąca, rok przestępny i mowa bez kropek z telefonu', () => {
+  assert.equal(parseSingleEntry('Ser do połowy stycznia', REF_NOV).date, '2027-01-15');
+  assert.equal(parseSingleEntry('Masło na początku marca', REF_NOV).date, '2027-03-01');
+  assert.equal(parseSingleEntry('Szynka do końca listopada', REF_NOV).date, '2026-11-30');
+  assert.equal(parseSingleEntry('Mleko pod koniec lutego', REF_NOV).date, '2027-02-28');
+  assert.equal(parseSingleEntry('Mleko pod koniec lutego', new Date(2027, 11, 20, 12)).date, '2028-02-29');
+
+  assert.equal(parseSingleEntry('Chleb ważny do jutra', REF_NOV).date, '2026-11-29');
+  assert.equal(parseSingleEntry('Mleko 3 dni', REF_NOV).date, '2026-12-01');
+  assert.equal(parseSingleEntry('Chleb 12 12', REF_NOV).date, '2026-12-12');
+  assert.equal(parseSingleEntry('Serek wiejski do 8 12', REF_NOV).date, '2026-12-08');
+  assert.equal(parseSingleEntry('Masło z datą 12 grudnia', REF_NOV).name, 'Masło');
+  assert.equal(parseSingleEntry('Masło z datą 12 grudnia', REF_NOV).date, '2026-12-12');
+});

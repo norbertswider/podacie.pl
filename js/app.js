@@ -56,6 +56,8 @@ let pendingIcsItems = [];
 let pendingImportItems = [];
 let editingProductId = null;
 let fallbackIcsBlobUrl = null;
+let pendingDefaultDateIso = null;
+let lastAddedIds = new Set();
 let fxParticles = [];
 let fxRafId = null;
 
@@ -481,6 +483,25 @@ function hideToast() {
   els.toastUndoBtn.onclick = null;
 }
 
+function syncQuickDateSelectionUi() {
+  const today = getLocalToday();
+  els.quickDateBtns.forEach((btn) => {
+    const offset = Number(btn.dataset.offset);
+    const btnIso = toIsoDate(addDays(today, offset));
+    const selected = Boolean(pendingDefaultDateIso && pendingDefaultDateIso === btnIso);
+    btn.classList.toggle('is-selected', selected);
+    btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  });
+}
+
+function setPendingDefaultDate(isoDate) {
+  if (!isValidIsoDate(isoDate)) return;
+  pendingDefaultDateIso = pendingDefaultDateIso === isoDate ? null : isoDate;
+  syncQuickDateSelectionUi();
+  renderLivePreview();
+  els.productInput.focus();
+}
+
 function renderLivePreview() {
   const raw = els.productInput.value;
   const trimmed = raw.trim();
@@ -490,12 +511,20 @@ function renderLivePreview() {
   els.inputGuidance.hidden = true;
   els.inputGuidance.textContent = '';
 
-  const hasMissingDate = entries.some((e) => e.status === 'missing-date');
+  const hasMissingDate = entries.some((e) => e.status === 'missing-date') && !pendingDefaultDateIso;
   els.quickDateBtns.forEach((btn) => {
     btn.classList.toggle('is-highlighted', hasMissingDate);
   });
 
   if (entries.length === 0) {
+    if (pendingDefaultDateIso) {
+      els.livePreview.hidden = false;
+      const summary = document.createElement('div');
+      summary.className = 'preview-summary';
+      summary.textContent = `Wybrana data: ${formatDisplayDate(pendingDefaultDateIso)} — wpisz lub podyktuj produkty.`;
+      els.livePreview.appendChild(summary);
+      return;
+    }
     els.livePreview.hidden = true;
     return;
   }
@@ -503,7 +532,12 @@ function renderLivePreview() {
   const validEntries = entries.filter((e) => e.status === 'valid' && e.name && e.date);
   const invalidEntries = entries.filter((e) => e.status === 'invalid');
 
-  if (trimmed.length > LONG_NO_DATE_THRESHOLD && validEntries.length === 0 && invalidEntries.length === 0) {
+  if (
+    trimmed.length > LONG_NO_DATE_THRESHOLD &&
+    validEntries.length === 0 &&
+    invalidEntries.length === 0 &&
+    !pendingDefaultDateIso
+  ) {
     els.inputGuidance.textContent = NO_DATE_GUIDANCE_MSG;
     els.inputGuidance.hidden = false;
   }
@@ -512,10 +546,18 @@ function renderLivePreview() {
 
   const summary = document.createElement('div');
   summary.className = 'preview-summary';
+  const resolvedCount =
+    validEntries.length +
+    (pendingDefaultDateIso
+      ? entries.filter((e) => e.status === 'missing-date' && e.name).length
+      : 0);
+
   summary.textContent =
-    validEntries.length > 0
-      ? `Rozpoznano produktów z datą: ${validEntries.length}`
-      : 'Podgląd wpisu (wybierz lub dopisz datę):';
+    resolvedCount > 0
+      ? `Rozpoznano produktów z datą: ${resolvedCount}`
+      : trimmed.length <= LONG_NO_DATE_THRESHOLD
+        ? 'Podgląd wpisu (kliknij datę lub dodaj na Dziś):'
+        : 'Podgląd wpisu (wybierz lub dopisz datę):';
 
   const chipsWrap = document.createElement('div');
   chipsWrap.className = 'preview-chips';
@@ -531,8 +573,18 @@ function renderLivePreview() {
       const { icon } = getFoodMeta(labelName);
       chip.textContent = `${icon} ${labelName} → ${status.label} (${status.displayDate})`;
     } else if (entry.status === 'missing-date') {
-      chip.classList.add('is-missing');
-      chip.textContent = `? ${entry.name} — brak daty`;
+      if (pendingDefaultDateIso) {
+        chip.classList.add('is-valid');
+        const status = getProductStatus(pendingDefaultDateIso);
+        const { icon } = getFoodMeta(entry.name);
+        chip.textContent = `${icon} ${entry.name} → ${status.label} (${status.displayDate})`;
+      } else {
+        chip.classList.add('is-missing');
+        chip.textContent =
+          trimmed.length <= LONG_NO_DATE_THRESHOLD
+            ? `? ${entry.name} — domyślnie Dziś (lub wybierz datę)`
+            : `? ${entry.name} — brak daty`;
+      }
     } else {
       chip.classList.add('is-invalid');
       chip.textContent = `⚠ ${entry.error || 'Błędna data'}`;
@@ -555,20 +607,40 @@ function handleAddSubmit(event) {
   const entries = parseBatchInput(raw);
   const validItems = entries.filter((e) => e.status === 'valid' && e.name && e.date);
   const invalidItems = entries.filter((e) => e.status === 'invalid');
-  const missingDateItems = entries.filter((e) => e.status === 'missing-date');
+  const missingDateItems = entries.filter((e) => e.status === 'missing-date' && e.name);
 
-  if (invalidItems.length > 0 && validItems.length === 0) {
-    els.inputGuidance.textContent = invalidItems[0].error || 'Popraw nieprawidłową datę.';
+  if (invalidItems.length > 0 && validItems.length === 0 && !pendingDefaultDateIso) {
+    const errText = invalidItems[0].error || 'Popraw nieprawidłową datę.';
+    els.inputGuidance.textContent = errText;
     els.inputGuidance.hidden = false;
+    showToast(errText);
     return;
   }
 
-  if (validItems.length === 0) {
+  // Jeśli użytkownik wybrał szybką datę przed wpisaniem lub wpisał krótki pojedynczy/krótki wpis (<= 40 znaków) bez daty,
+  // uzupełniamy datę automatycznie (wybraną lub Dziś). Długie wpisy (> 40 znaków) bez daty wymagają jawnego wskazania daty.
+  const canUseDefaultToday =
+    validItems.length === 0 &&
+    invalidItems.length === 0 &&
+    missingDateItems.length > 0 &&
+    raw.length <= LONG_NO_DATE_THRESHOLD;
+
+  const fallbackDateIso = pendingDefaultDateIso || (canUseDefaultToday ? toIsoDate(getLocalToday()) : null);
+  const resolvedMissing = fallbackDateIso
+    ? missingDateItems.map((e) => ({ ...e, date: fallbackDateIso, status: 'valid' }))
+    : [];
+  const remainingMissing = fallbackDateIso ? [] : missingDateItems;
+
+  const readyToAdd = [...validItems, ...resolvedMissing];
+
+  if (readyToAdd.length === 0) {
     els.inputGuidance.textContent =
       raw.length > LONG_NO_DATE_THRESHOLD
         ? NO_DATE_GUIDANCE_MSG
-        : 'Nie rozpoznałem daty — kliknij przycisk daty poniżej (np. Dziś, Jutro, +3 dni).';
+        : 'Wpisz nazwę produktu (np. Szynka jutro lub Chleb).';
     els.inputGuidance.hidden = false;
+    showToast('Wybierz datę poniżej lub dopisz ją przy produkcie.');
+    els.inputGuidance.scrollIntoView({ behavior: 'auto', block: 'nearest' });
     return;
   }
 
@@ -578,7 +650,7 @@ function handleAddSubmit(event) {
     return;
   }
 
-  const toAdd = validItems.slice(0, remainingCapacity).map((entry) => {
+  const toAdd = readyToAdd.slice(0, remainingCapacity).map((entry) => {
     const base = {
       id: createProductId(),
       name: sanitizeProductName(entry.name),
@@ -590,18 +662,64 @@ function handleAddSubmit(event) {
   });
 
   products.push(...toAdd);
+  lastAddedIds = new Set(toAdd.map((item) => item.id));
+  setTimeout(() => {
+    lastAddedIds.clear();
+  }, 1800);
+
+  // Upewniamy się, że dodane produkty będą od razu widoczne w DOM
+  if (activeMode !== 'fridge') {
+    setActiveMode('fridge');
+  }
+  const activeQuery = els.filterInput.value.trim().toLowerCase();
+  if (activeQuery && toAdd.some((item) => !item.name.toLowerCase().includes(activeQuery))) {
+    els.filterInput.value = '';
+  }
+  if (activeFilter !== 'all') {
+    const anyHiddenByFilter = toAdd.some((item) => getProductStatus(item.date).level !== activeFilter);
+    if (anyHiddenByFilter) {
+      setActiveFilter('all');
+    }
+  }
+
+  pendingDefaultDateIso = null;
+  syncQuickDateSelectionUi();
+
   commitProducts();
   pulseBrandMark();
   launchFireworks(els.addSubmitBtn);
 
-  const leftover = [...missingDateItems, ...invalidItems].map((e) => e.raw);
+  const leftover = [...remainingMissing, ...invalidItems].map((e) => e.raw);
   els.productInput.value = leftover.join(', ');
   renderLivePreview();
 
+  if (invalidItems.length > 0) {
+    els.inputGuidance.textContent = invalidItems[0].error || 'Popraw nieprawidłową datę.';
+    els.inputGuidance.hidden = false;
+  }
+
   if (leftover.length > 0) {
     showToast(`Dodano ${toAdd.length}. Dokończ pozostałe wpisy.`);
+  } else if (canUseDefaultToday && !pendingDefaultDateIso) {
+    showToast(
+      toAdd.length === 1
+        ? `Dodano: ${toAdd[0].name} (na Dziś)`
+        : `Dodano ${toAdd.length} poz. (na Dziś)`
+    );
   } else {
     showToast(toAdd.length === 1 ? `Dodano: ${toAdd[0].name}` : `Dodano produktów: ${toAdd.length}`);
+  }
+
+  // Na mniejszych ekranach przewijamy lekko do listy, aby dodany produkt był od razu widoczny
+  if (typeof window !== 'undefined' && window.innerWidth < 920) {
+    const firstNewEl = document.querySelector('.product-card.is-just-added');
+    const targetEl = firstNewEl || (!els.prioritySection.hidden ? els.prioritySection : els.regularSection);
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      const reduced =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      targetEl.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+    }
   }
 }
 
@@ -611,8 +729,7 @@ function applyQuickDateIso(isoDate) {
   const raw = els.productInput.value.trim();
 
   if (!raw) {
-    showToast('Najpierw wpisz nazwę produktu (np. Szynka).');
-    els.productInput.focus();
+    setPendingDefaultDate(isoDate);
     return;
   }
 
@@ -627,15 +744,21 @@ function applyQuickDateIso(isoDate) {
   });
 
   if (updatedAny) {
+    pendingDefaultDateIso = null;
+    syncQuickDateSelectionUi();
     els.productInput.value = rebuilt.join(', ');
     renderLivePreview();
     const check = parseBatchInput(els.productInput.value);
     if (check.length > 0 && check.every((e) => e.status === 'valid')) {
       els.addForm.requestSubmit();
     }
-  } else {
-    els.productInput.value = `${raw} ${displayDate}`;
+  } else if (entries.length === 1 && entries[0].name) {
+    pendingDefaultDateIso = null;
+    syncQuickDateSelectionUi();
+    els.productInput.value = `${entries[0].name} ${displayDate}`;
     renderLivePreview();
+  } else {
+    setPendingDefaultDate(isoDate);
   }
 }
 
@@ -680,7 +803,7 @@ function getFreshnessWidthClass(pct) {
 
 function buildProductRow(item, status) {
   const li = document.createElement('li');
-  li.className = `product-card level-${status.level}`;
+  li.className = `product-card level-${status.level}${lastAddedIds.has(item.id) ? ' is-just-added' : ''}`;
 
   const doneBtn = document.createElement('button');
   doneBtn.type = 'button';

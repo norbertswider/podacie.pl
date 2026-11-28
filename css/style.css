@@ -488,13 +488,24 @@ body {
 
 @media (max-width: 639px) {
   .hero-strip {
-    padding-block: 11px;
+    padding-block: 8px;
   }
   .hero-inner {
-    gap: 10px;
+    gap: 8px;
+  }
+  .hero-subtitle {
+    font-size: 0.78rem;
+    line-height: 1.28;
   }
   .hero-stat-box {
-    padding: 8px 11px;
+    padding: 7px 10px;
+  }
+  .app-layout {
+    gap: 12px;
+    padding-block: 12px 24px;
+  }
+  .surface-card {
+    padding: 13px;
   }
 }
 
@@ -808,6 +819,28 @@ body {
 
 .pill-chip.is-highlighted {
   box-shadow: 0 0 0 2px var(--warning);
+}
+
+.pill-chip.is-selected {
+  box-shadow: 0 0 0 2.5px var(--primary);
+  transform: translateY(-1px);
+}
+
+@keyframes cardPopIn {
+  0% {
+    opacity: 0.3;
+    transform: translateY(8px) scale(0.985);
+    box-shadow: 0 0 0 3px rgba(27, 138, 59, 0.36);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    box-shadow: none;
+  }
+}
+
+.product-card.is-just-added {
+  animation: cardPopIn 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pill-chip-frost {

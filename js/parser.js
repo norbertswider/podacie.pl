@@ -2,8 +2,12 @@
  * @file parser.js
  * W 100% deterministyczny polski parser dat ważności produktów (zero API / zero AI).
  * Zoptymalizowany pod dyktowanie głosowe bez interpunkcji, potoczne zwroty kuchenne,
- * czyszczenie słów-wypełniaczy oraz automatyczne dopasowanie ikonek jedzenia.
+ * czyszczenie słów-wypełniaczy, normalizację nazw (js/normalizer.js) oraz dopasowanie ikonek jedzenia.
  */
+
+import { foldPolish, normalizeProductName } from './normalizer.js';
+
+export { foldPolish, normalizeProductName };
 
 const MONTH_MAP = new Map([
   ['sty', 1], ['styczen', 1], ['stycznia', 1], ['styczniu', 1], ['styczniowi', 1],
@@ -32,22 +36,19 @@ const WEEKDAY_MAP = new Map([
 
 const NUMBER_WORDS = new Map([
   ['jeden', 1], ['jedna', 1], ['jedno', 1],
-  ['dwa', 2], ['dwie', 2],
-  ['trzy', 3],
-  ['cztery', 4],
-  ['piec', 5],
-  ['szesc', 6],
-  ['siedem', 7],
-  ['osiem', 8],
-  ['dziewiec', 9],
-  ['dziesiec', 10],
-  ['jedenascie', 11],
-  ['dwanascie', 12],
-  ['trzynascie', 13],
-  ['czternascie', 14],
-  ['pietnascie', 15],
-  ['dwadziescia', 20],
-  ['trzydziesci', 30],
+  ['dwa', 2], ['dwie', 2], ['dwoch', 2],
+  ['trzy', 3], ['trzech', 3],
+  ['cztery', 4], ['czterech', 4],
+  ['piec', 5], ['pieciu', 5],
+  ['szesc', 6], ['szesciu', 6],
+  ['siedem', 7], ['siedmiu', 7],
+  ['osiem', 8], ['osmiu', 8],
+  ['dziewiec', 9], ['dziewieciu', 9],
+  ['dziesiec', 10], ['dziesieciu', 10],
+  ['jedenascie', 11], ['dwanascie', 12], ['trzynascie', 13],
+  ['czternascie', 14], ['pietnascie', 15], ['szesnascie', 16],
+  ['siedemnascie', 17], ['osiemnascie', 18], ['dziewietnascie', 19],
+  ['dwadziescia', 20], ['trzydziesci', 30],
 ]);
 
 const POLISH_MONTH_SHORT = [
@@ -56,55 +57,83 @@ const POLISH_MONTH_SHORT = [
 ];
 
 const LEADING_FILLERS = [
-  'do tego', 'poza tym', 'a takze', 'dodatkowo', 'jeszcze',
+  'najlepiej spozyc przed', 'najlepiej spozyc do', 'termin przydatnosci do',
+  'termin waznosci do', 'data waznosci do', 'dodaj jeszcze', 'dodaj prosze',
+  'prosze dodac', 'dopisz jeszcze', 'wpisz jeszcze', 'chce dodac', 'zapisz jeszcze',
+  'i jeszcze mam', 'jeszcze mam', 'i mam jeszcze', 'mam jeszcze', 'a takze mam',
+  'do tego mam', 'poza tym mam', 'oprocz tego mam', 'kupilem jeszcze', 'kupilam jeszcze',
+  'do tego jeszcze', 'wazne jest do', 'wazna jest do', 'wazny jest do',
+  'przydatne do', 'przydatna do', 'przydatny do', 'waznego do', 'waznej do',
+  'do tego', 'poza tym', 'a takze', 'oprocz tego', 'dodatkowo', 'jeszcze',
   'kupilem', 'kupilam', 'wzialem', 'wzielam', 'mam', 'mamy',
-  'jest', 'sa', 'zostalo', 'zostala', 'dodaj', 'wpisz',
-  'wazne do', 'wazna do', 'wazny do', 'termin do',
-  'wazne', 'wazna', 'wazny', 'oraz', 'plus', 'no', 'to', 'do', 'na', 'i', 'a',
-];
+  'jest', 'sa', 'zostalo', 'zostala', 'zostal', 'zostaly',
+  'dodaj', 'dopisz', 'wpisz', 'zapisz', 'wrzuc', 'dorzuc', 'wstaw',
+  'wazne do', 'wazna do', 'wazny do', 'termin do', 'spozyc do', 'zuzyc do',
+  'kolejny', 'kolejna', 'kolejne', 'nastepny', 'nastepna', 'nastepne',
+  'to wszystko', 'to tyle', 'i tyle', 'dziekuje', 'dzieki',
+  'wazne', 'wazna', 'wazny', 'termin', 'oraz', 'plus', 'tez', 'takze', 'rowniez', 'potem',
+  'no i', 'no', 'to', 'do', 'na', 'i', 'a',
+].sort((a, b) => b.length - a.length);
 
 const TRAILING_FILLERS = [
-  'wazne do', 'wazna do', 'wazny do', 'termin do', 'do tego',
-  'wazne', 'wazna', 'wazny', 'termin', 'oraz', 'plus', 'do', 'na', 'i', 'a',
-];
+  'najlepiej spozyc przed', 'termin waznosci do', 'data waznosci do',
+  'wazne jest do', 'wazna jest do', 'wazny jest do',
+  'waznego do', 'waznej do', 'wazne do', 'wazna do', 'wazny do',
+  'przydatne do', 'przydatna do', 'przydatny do', 'spozyc do', 'zuzyc do',
+  'termin do', 'do tego', 'ktory jest', 'ktora jest', 'ktore jest',
+  'co jest', 'co ma', 'ma termin', 'ma date', 'z terminem', 'z data',
+  'wazne', 'wazna', 'wazny', 'termin', 'jeszcze', 'oraz', 'plus', 'tez', 'takze', 'do', 'na', 'i', 'a',
+].sort((a, b) => b.length - a.length);
+
+const DISCOURSE_SPLIT_RX = /\s+(?=(?:i\s+(?:jeszcze\s+)?(?:mam|mamy|jest|sa|dodaj|wrzuc|kupil(?:em|am))|a\s+(?:takze|oprocz\s+tego|do\s+tego)\s+(?:mam|mamy|jest|sa)|dodatkowo\s+(?:mam|mamy|jest|sa)|poza\s+tym\s+(?:mam|mamy|jest|sa))\b)/g;
 
 const FOOD_CATEGORIES = [
-  { icon: '🥛', category: 'dairy', keywords: ['mleko', 'kefir', 'maslank', 'smietan', 'jogurt', 'twarog', 'twaroz', 'serek', 'skyr', 'ricotta'] },
-  { icon: '🧀', category: 'cheese', keywords: ['ser', 'mozzarella', 'parmezan', 'cheddar', 'feta', 'gouda', 'camembert', 'maslo', 'margaryn'] },
+  {
+    icon: '🍞',
+    category: 'bakery',
+    keywords: ['chleb', 'bulk', 'bagietk', 'tost', 'pieczyw', 'rogal', 'tortilla', 'ciasto', 'ciastk', 'drozdzowk', 'sernik', 'piernik', 'chalk', 'babeczk', 'czekolad'],
+  },
+  {
+    icon: '🥛',
+    category: 'dairy',
+    keywords: ['mleko', 'mleczk', 'kefir', 'maslank', 'smietan', 'jogurt', 'twarog', 'twaroz', 'serek', 'skyr', 'ricotta'],
+  },
+  {
+    icon: '🧀',
+    category: 'cheese',
+    keywords: ['ser', 'mozzarella', 'parmezan', 'cheddar', 'feta', 'gouda', 'camembert', 'maslo', 'margaryn'],
+  },
   { icon: '🥚', category: 'egg', keywords: ['jajk', 'jaja', 'jajo'] },
-  { icon: '🥩', category: 'meat', keywords: ['szynk', 'mieso', 'kurczak', 'indyk', 'wolowin', 'wieprzow', 'kielbas', 'parowk', 'kabanos', 'boczek', 'salami', 'pasztet', 'schab', 'poledwic', 'mielone'] },
+  {
+    icon: '🥩',
+    category: 'meat',
+    keywords: ['szynk', 'mieso', 'kurczak', 'indyk', 'wolowin', 'wieprzow', 'kielbas', 'parowk', 'kabanos', 'boczek', 'salami', 'pasztet', 'schab', 'poledwic', 'mielone', 'wedlin'],
+  },
   { icon: '🐟', category: 'fish', keywords: ['ryb', 'losos', 'sledz', 'tunczyk', 'dorsz', 'makrel', 'pstrag', 'krewet'] },
-  { icon: '🍞', category: 'bakery', keywords: ['chleb', 'bulk', 'bagietk', 'tost', 'pieczyw', 'rogal', 'tortilla', 'ciasto', 'drozdzowk'] },
-  { icon: '🥬', category: 'veg', keywords: ['salat', 'szpinak', 'rukola', 'kapust', 'ogorek', 'pomidor', 'papryk', 'marchew', 'brokul', 'cukini', 'pieczark', 'grzyb', 'cebula', 'warzyw', 'awokado', 'rzodkiew'] },
-  { icon: '🍎', category: 'fruit', keywords: ['jablk', 'banan', 'truskawk', 'malin', 'borowk', 'jagod', 'pomarancz', 'cytryn', 'winogron', 'gruszk', 'owoc'] },
+  {
+    icon: '🥬',
+    category: 'veg',
+    keywords: ['salat', 'szpinak', 'rukola', 'kapust', 'ogorek', 'ogork', 'pomidor', 'papryk', 'marchew', 'brokul', 'cukini', 'pieczark', 'grzyb', 'cebul', 'warzyw', 'awokado', 'rzodkiew', 'ziemniak', 'czosn', 'koper', 'szczypior', 'kalafior', 'fasolk'],
+  },
+  {
+    icon: '🍎',
+    category: 'fruit',
+    keywords: ['jablk', 'banan', 'truskawk', 'malin', 'borowk', 'jagod', 'pomarancz', 'cytryn', 'winogron', 'gruszk', 'sliwk', 'owoc'],
+  },
   { icon: '🧃', category: 'drink', keywords: ['sok', 'woda', 'napoj', 'lemoniad', 'koktajl', 'smoothie', 'kompot', 'piwo', 'wino'] },
-  { icon: '🍲', category: 'meal', keywords: ['zupa', 'rosol', 'barszcz', 'pierog', 'nalesnik', 'kotlet', 'hummus', 'sos', 'majonez', 'ketchup', 'musztard', 'tofu'] },
+  { icon: '🍲', category: 'meal', keywords: ['zup', 'rosol', 'barszcz', 'pierog', 'nalesnik', 'kotlet', 'hummus', 'sos', 'majonez', 'ketchup', 'musztard', 'tofu'] },
 ];
 
-/**
- * Składa znak po znaku do postaci bez polskich znaków diakrytycznych
- * z gwarancją zachowania 1:1 indeksów znaków w oryginalnym ciągu.
- * @param {string} text
- * @returns {string}
- */
-export function foldPolish(text) {
-  let out = '';
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    const lower = ch.toLowerCase();
-    const mapped =
-      lower === 'ą' ? 'a' :
-      lower === 'ć' ? 'c' :
-      lower === 'ę' ? 'e' :
-      lower === 'ł' ? 'l' :
-      lower === 'ń' ? 'n' :
-      lower === 'ó' ? 'o' :
-      lower === 'ś' ? 's' :
-      lower === 'ź' || lower === 'ż' ? 'z' :
-      lower;
-    out += mapped.length === 1 ? mapped : ' ';
+const EXCLUDED_CATEGORY_TOKENS = ['szynkowar', 'chlebownik', 'maselniczk', 'mlecznik'];
+
+function matchesCategoryKeyword(foldedText, kw) {
+  if (kw === 'ser') {
+    return /(?:^|\s)ser(?:a|em|ze|y|ow|ek|ka|ki|kiem)?(?=$|\s)/.test(foldedText);
   }
-  return out;
+  if (kw === 'szynk') {
+    return /(?:^|\s)szynk(?!owar)/.test(foldedText);
+  }
+  return new RegExp(`(?:^|\\s)${kw}`).test(foldedText);
 }
 
 /**
@@ -114,10 +143,15 @@ export function foldPolish(text) {
  */
 export function getFoodMeta(name) {
   if (typeof name !== 'string' || !name.trim()) return { icon: '🥗', category: 'veg' };
-  const folded = foldPolish(name);
+  const folded = foldPolish(normalizeProductName(name) || name);
+  if (EXCLUDED_CATEGORY_TOKENS.some((ex) => folded.includes(ex))) {
+    return { icon: '🥗', category: 'veg' };
+  }
   for (const group of FOOD_CATEGORIES) {
     for (const kw of group.keywords) {
-      if (folded.includes(kw)) return { icon: group.icon, category: group.category };
+      if (matchesCategoryKeyword(folded, kw)) {
+        return { icon: group.icon, category: group.category };
+      }
     }
   }
   return { icon: '🥗', category: 'veg' };
@@ -249,10 +283,27 @@ function parseCountToken(raw) {
   return NUMBER_WORDS.has(folded) ? NUMBER_WORDS.get(folded) : null;
 }
 
+function resolveMonthEndDate(month, explicitYear, today) {
+  if (month < 1 || month > 12) {
+    return { date: null, error: `Nieprawidłowy miesiąc: ${month}` };
+  }
+  if (explicitYear !== null) {
+    const lastDay = new Date(explicitYear, month, 0).getDate();
+    const dt = buildValidatedDate(explicitYear, month, lastDay);
+    return dt ? { date: dt } : { date: null, error: `Nieprawidłowa data: koniec ${month}.${explicitYear}` };
+  }
+  const y = today.getFullYear();
+  let candidate = buildValidatedDate(y, month, new Date(y, month, 0).getDate());
+  if (candidate && candidate.getTime() < today.getTime()) {
+    candidate = buildValidatedDate(y + 1, month, new Date(y + 1, month, 0).getDate());
+  }
+  return { date: candidate };
+}
+
 /**
- * Usuwa z początku i końca nazwy słowa-wypełniacze z dyktowania głosowego
- * ("do tego", "i", "oraz", "plus", "a także", "mam", "jest", "do", "ważne do", "ważna do")
- * i nakłada limit 80 znaków dopiero na pojedynczy produkt.
+ * Usuwa z początku i końca nazwy słowa-wypełniacze z dyktowania głosowego,
+ * normalizuje zdrobnienia i przypadki polskim silnikiem Zero-AI,
+ * a limit 80 znaków nakłada dopiero na pojedynczy produkt.
  * @param {string} raw
  * @returns {string}
  */
@@ -297,7 +348,9 @@ export function cleanProductName(raw) {
   }
 
   if (!text) return '';
-  // Kapitalizacja pierwszej litery (np. po podziale ciągu mówionego z mikrofonu)
+  text = normalizeProductName(text);
+  if (!text) return '';
+  // Kapitalizacja pierwszej litery (chroniąc krótkie akronimy typu "UHT")
   const first = text[0];
   const second = text[1] || '';
   if (first === first.toLowerCase() && second === second.toLowerCase()) {
@@ -331,10 +384,12 @@ function findAllDateMatches(raw, today) {
     matches.push({ start, end, ...payload });
   };
 
-  const prefixRegex = /(?:^|[\s\-–—:;,()])((?:(?:wa[zż]n[eaąy]|termin)\s+)?(?:do|na)\s+)?/;
   const BOUNDARY_START = '(?:^|[\\s\\-–—:;,()])';
   const BOUNDARY_END = '(?=$|[\\s.,;!?\\n])';
-  const PREFIX_OPT = '(?:(?:(?:wazne|wazna|wazny|termin)\\s+)?(?:do|na)\\s+)?';
+  const STATUS_OPT =
+    '(?:(?:wazn(?:e|a|y|ego|ej|ych)|przydatn(?:e|a|y|ego|ej)|zdatn(?:e|a|y)|termin(?:\\s+(?:waznosci|przydatnosci))?|data(?:\\s+waznosci)?|spozyc|zuzyc)\\s+)?';
+  const PREFIX_OPT = `(?:${STATUS_OPT}(?:(?:z\\s+data|(?:do|na)(?:\\s+dat[ae])?)\\s+)?)`;
+  const MONTH_PART_PREFIX = `(?:${STATUS_OPT}(?:(?:do|na|w|we|pod|od|ok\\.?|okolo|z)\\s+)?)`;
 
   // 1. ISO YYYY-MM-DD
   {
@@ -368,7 +423,81 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 3. Nazwy miesięcy po polsku: np. "do 12 grudnia", "5 sty 2027"
+  // 3a. Części nazwanego miesiąca: "do połowy stycznia", "pod koniec lutego", "na początku marca"
+  {
+    const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
+    const rx = new RegExp(
+      `${BOUNDARY_START}${MONTH_PART_PREFIX}(polow[aeiy]|poczat(?:ek|ku|kiem)|kon(?:iec|ca|cem|cowk[aei]))\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const partWord = m[1];
+      const mNum = MONTH_MAP.get(m[2]);
+      const yNum = m[3] ? Number(m[3]) : null;
+
+      if (partWord.startsWith('kon')) {
+        const res = resolveMonthEndDate(mNum, yNum, today);
+        addMatch(start, end, res.date
+          ? { date: toIsoDate(res.date), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: res.error || 'Nieprawidłowa data' });
+      } else {
+        const day = partWord.startsWith('polow') ? 15 : 1;
+        if (yNum !== null) {
+          const dt = buildValidatedDate(yNum, mNum, day);
+          addMatch(start, end, dt
+            ? { date: toIsoDate(dt), status: 'valid', error: null }
+            : { date: null, status: 'invalid', error: `Nieprawidłowa data: ${partWord} ${m[2]} ${yNum}` });
+        } else {
+          const res = resolveYearlessDate(mNum, day, today);
+          addMatch(start, end, res.date
+            ? { date: toIsoDate(res.date), status: 'valid', error: null }
+            : { date: null, status: 'invalid', error: res.error || 'Nieprawidłowa data' });
+        }
+      }
+    }
+  }
+
+  // 3b. Relatywne części miesiąca: "do końca miesiąca", "w połowie przyszłego miesiąca"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${MONTH_PART_PREFIX}(polow[aeiy]|poczat(?:ek|ku|kiem)|kon(?:iec|ca|cem))\\s+(?:(tego|biezacego|przyszlego|nastepnego)\\s+)?miesiaca${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const partWord = m[1];
+      const nextMonthFlag = m[2] === 'przyszlego' || m[2] === 'nastepnego';
+      let targetMonth = today.getMonth() + 1 + (nextMonthFlag ? 1 : 0);
+      let targetYear = today.getFullYear();
+      if (targetMonth > 12) {
+        targetMonth -= 12;
+        targetYear += 1;
+      }
+
+      if (partWord.startsWith('kon')) {
+        const lastDay = new Date(targetYear, targetMonth, 0).getDate();
+        const dt = buildValidatedDate(targetYear, targetMonth, lastDay);
+        if (dt) addMatch(start, end, { date: toIsoDate(dt), status: 'valid', error: null });
+      } else {
+        const day = partWord.startsWith('polow') ? 15 : 1;
+        let dt = buildValidatedDate(targetYear, targetMonth, day);
+        if (!nextMonthFlag && dt && dt.getTime() < today.getTime()) {
+          const probe = addMonths(new Date(targetYear, targetMonth - 1, 1), 1);
+          dt = buildValidatedDate(probe.getFullYear(), probe.getMonth() + 1, day);
+        }
+        if (dt) addMatch(start, end, { date: toIsoDate(dt), status: 'valid', error: null });
+      }
+    }
+  }
+
+  // 3c. Nazwy miesięcy po polsku: np. "do 12 grudnia", "5 sty 2027"
   {
     const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
     const rx = new RegExp(
@@ -419,11 +548,39 @@ function findAllDateMatches(raw, today) {
     }
   }
 
+  // 4b. Daty mówione ze spacją z rozpoznawania mowy: "Chleb 12 12", "Serek do 8 12"
+  {
+    const rx = new RegExp(`${BOUNDARY_START}${PREFIX_OPT}(\\d{1,2})\\s+(\\d{1,2})(?![%\\d])${BOUNDARY_END}`, 'g');
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const dNum = Number(m[1]);
+      const mNum = Number(m[2]);
+      if (dNum < 1 || dNum > 31 || mNum < 1 || mNum > 12) continue;
+      const after = folded.slice(m.index + m[0].length).trimStart();
+      if (/^(?:%|kg|g|ml|l|mg|szt|dni|dzien|tyg|mies)\b/i.test(after)) continue;
+
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const res = resolveYearlessDate(mNum, dNum, today);
+      if (res.date) {
+        addMatch(start, end, { date: toIsoDate(res.date), status: 'valid', error: null });
+      }
+    }
+  }
+
   // 5. Potoczne zwroty wielowyrazowe (kuchenne i potoczne bez AI)
   {
     const colloquialRules = [
       {
-        pattern: `${BOUNDARY_START}${PREFIX_OPT}(?:koniec|do konca)\\s+tygodnia${BOUNDARY_END}`,
+        pattern: `${BOUNDARY_START}${MONTH_PART_PREFIX}(?:koniec|konca|koncem)\\s+roku${BOUNDARY_END}`,
+        resolve: () => {
+          const dt = buildValidatedDate(today.getFullYear(), 12, 31);
+          return { date: toIsoDate(dt), status: 'valid', error: null };
+        },
+      },
+      {
+        pattern: `${BOUNDARY_START}${PREFIX_OPT}(?:koniec|do konca|pod koniec)\\s+tygodnia${BOUNDARY_END}`,
         resolve: () => {
           const dow = today.getDay();
           const diff = dow === 0 ? 0 : 7 - dow;
@@ -451,8 +608,20 @@ function findAllDateMatches(raw, today) {
         resolve: () => ({ date: toIsoDate(addDays(today, 10)), status: 'valid', error: null }),
       },
       {
+        pattern: `${BOUNDARY_START}za\\s+poltora\\s+miesiaca${BOUNDARY_END}`,
+        resolve: () => ({ date: toIsoDate(addDays(today, 45)), status: 'valid', error: null }),
+      },
+      {
         pattern: `${BOUNDARY_START}(?:za\\s+(?:pare|kilka)\\s+dni|na\\s+dniach)${BOUNDARY_END}`,
         resolve: () => ({ date: toIsoDate(addDays(today, 3)), status: 'valid', error: null }),
+      },
+      {
+        pattern: `${BOUNDARY_START}za\\s+(?:pare|kilka)\\s+tygodni${BOUNDARY_END}`,
+        resolve: () => ({ date: toIsoDate(addDays(today, 14)), status: 'valid', error: null }),
+      },
+      {
+        pattern: `${BOUNDARY_START}za\\s+(?:pare|kilka)\\s+miesiecy${BOUNDARY_END}`,
+        resolve: () => ({ date: toIsoDate(addMonths(today, 2)), status: 'valid', error: null }),
       },
       {
         pattern: `${BOUNDARY_START}(?:w\\s+przyszlym\\s+tygodniu|przyszly\\s+tydzien)${BOUNDARY_END}`,
@@ -482,18 +651,19 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 6. Wyrażenia względne ("za X dni", "+Xd", "za tydzień", "za X miesięcy")
+  // 6. Wyrażenia względne ("za X dni", "3 dni", "+Xd", "za tydzień", "za X miesięcy")
   {
     const numAlt = Array.from(NUMBER_WORDS.keys()).join('|');
+    const APPROX_OPT = '(?:(?:okolo|ok\\.?|jakies)\\s+)?';
 
     const rxDays = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}(?:za\\s+(\\d+|${numAlt})\\s*(?:dzien|dni|dnia|d)|\\+(\\d+)\\s*(?:dzien|dni|dnia|d)?)${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(?:(?:za|przez)\\s+${APPROX_OPT}(\\d+|${numAlt})\\s*(?:dzien|dni|dnia|d)|\\+(\\d+)\\s*(?:dzien|dni|dnia|d)?|(\\d+|${numAlt})\\s+(?:dni|dzien))${BOUNDARY_END}`,
       'g'
     );
     let m;
     while ((m = rxDays.exec(folded)) !== null) {
-      const count = parseCountToken(m[1] || m[2]);
-      if (count !== null) {
+      const count = parseCountToken(m[1] || m[2] || m[3]);
+      if (count !== null && count <= 3650) {
         const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
         addMatch(m.index + leadLen, m.index + m[0].length, {
           date: toIsoDate(addDays(today, count)),
@@ -504,7 +674,7 @@ function findAllDateMatches(raw, today) {
     }
 
     const rxWeeks = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}za\\s+(?:(\\d+|${numAlt})\\s+)?(?:tydzien|tygodnie|tygodni|tyg)${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}za\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:tydzien|tygodnie|tygodni|tyg)${BOUNDARY_END}`,
       'g'
     );
     while ((m = rxWeeks.exec(folded)) !== null) {
@@ -520,7 +690,7 @@ function findAllDateMatches(raw, today) {
     }
 
     const rxMonths = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}za\\s+(?:(\\d+|${numAlt})\\s+)?(?:miesiac|miesiace|miesiecy|msc)${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}za\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:miesiac|miesiace|miesiecy|msc)${BOUNDARY_END}`,
       'g'
     );
     while ((m = rxMonths.exec(folded)) !== null) {
@@ -536,20 +706,21 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 7. Dziś / jutro / pojutrze (z ochroną przed "Dzisiaj kupiłem..." na początku zdania)
+  // 7. Dziś / jutro / do jutra / pojutrze (z ochroną przed "Dzisiaj kupiłem..." na początku zdania)
   {
-    const rx = new RegExp(`${BOUNDARY_START}(${PREFIX_OPT})(dzisiaj|dzis|jutro|pojutrze)${BOUNDARY_END}`, 'g');
+    const rx = new RegExp(`${BOUNDARY_START}(${PREFIX_OPT})(dzisiaj|dzis|jutro|jutra|pojutrze)${BOUNDARY_END}`, 'g');
     let m;
     while ((m = rx.exec(folded)) !== null) {
       const hasPrefix = Boolean(m[1] && m[1].trim());
       const word = m[2];
+      if (word === 'jutra' && !hasPrefix) continue;
       const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
       const start = m.index + leadLen;
       const end = m.index + m[0].length;
       if ((word === 'dzis' || word === 'dzisiaj') && !hasPrefix && !cleanProductName(raw.slice(0, start)) && folded.slice(end).trim().length > 0) {
         continue;
       }
-      const offset = word === 'pojutrze' ? 2 : word === 'jutro' ? 1 : 0;
+      const offset = word === 'pojutrze' ? 2 : word === 'jutro' || word === 'jutra' ? 1 : 0;
       addMatch(start, end, {
         date: toIsoDate(addDays(today, offset)),
         status: 'valid',
@@ -562,7 +733,7 @@ function findAllDateMatches(raw, today) {
   {
     const wdAlt = Array.from(WEEKDAY_MAP.keys()).join('|');
     const rx = new RegExp(
-      `${BOUNDARY_START}(?:(?:(?:wazne|wazna|wazny|termin)\\s+)?(?:w|we|na|do)\\s+)?((?:przyszly|przyszlego|przyszla|nastepny|nastepnego|nastepna)\\s+)?(${wdAlt})${BOUNDARY_END}`,
+      `${BOUNDARY_START}(?:${STATUS_OPT}(?:w|we|na|do)\\s+)?((?:przyszly|przyszlego|przyszla|nastepny|nastepnego|nastepna)\\s+)?(${wdAlt})${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -572,7 +743,6 @@ function findAllDateMatches(raw, today) {
         let diff = (targetDow - today.getDay() + 7) % 7;
         if (diff === 0) diff = 7;
         if (m[1] && diff < 7) {
-          // Jeśli mówimy "przyszły piątek" w poniedziałek, lub "w przyszły piątek"
           diff += 7;
         }
         const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
@@ -586,8 +756,31 @@ function findAllDateMatches(raw, today) {
   }
 
   matches.sort((a, b) => a.start - b.start);
-  void prefixRegex;
   return matches;
+}
+
+/**
+ * Dzieli segment dodatkowo na granicach zwrotów dyktowania ("i jeszcze mam", "a także mam"),
+ * zachowując dokładne znaki oryginału poprzez 1:1 indeksowanie foldPolish.
+ * @param {string} rawSegment
+ * @returns {string[]}
+ */
+function splitByDiscourseMarkers(rawSegment) {
+  const folded = foldPolish(rawSegment);
+  const parts = [];
+  let cursor = 0;
+  DISCOURSE_SPLIT_RX.lastIndex = 0;
+  let m;
+  while ((m = DISCOURSE_SPLIT_RX.exec(folded)) !== null) {
+    if (m.index > cursor) {
+      const chunk = rawSegment.slice(cursor, m.index).trim();
+      if (chunk) parts.push(chunk);
+    }
+    cursor = m.index + m[0].length;
+  }
+  const tail = rawSegment.slice(cursor).trim();
+  if (tail) parts.push(tail);
+  return parts;
 }
 
 /**
@@ -633,7 +826,7 @@ export function parseSingleEntry(rawEntry, now = new Date()) {
 
 /**
  * Rozbija cały tekst wejściowy (z przecinkami LUB ciągłe dyktowanie głosowe bez interpunkcji)
- * używając wykrytych wzorców dat jako naturalnych separatorów końca każdego produktu.
+ * używając wykrytych wzorców dat oraz zwrotów przejścia jako separatorów produktów.
  * @param {string} input
  * @param {Date} [now]
  */
@@ -642,10 +835,16 @@ export function parseBatchInput(input, now = new Date()) {
   const today = getLocalToday(now);
 
   // Dzielenie po jawnych separatorach linii / średnika / przecinka (z zachowaniem 3,2%)
-  const segments = input
+  // oraz po frazach przejścia z dyktowania głosowego
+  const baseSegments = input
     .split(/\r?\n|;|,(?!\d)/)
     .map((part) => part.trim())
     .filter(Boolean);
+
+  const segments = [];
+  for (const seg of baseSegments) {
+    segments.push(...splitByDiscourseMarkers(seg));
+  }
 
   const results = [];
 
