@@ -1,4 +1,4 @@
-const CACHE_NAME = 'podacie-v1';
+const CACHE_NAME = 'podacie-v2';
 
 const APP_SHELL = [
   '/',

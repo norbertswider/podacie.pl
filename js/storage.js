@@ -1,16 +1,22 @@
 /**
  * @file storage.js
  * Bezpieczna warstwa zapisu w localStorage z automatycznym planem awaryjnym (RAM)
- * na wypadek trybu prywatnego, blokady cookies/storage lub przepełnienia pamięci.
+ * dla produktów, preferencji, statystyk "Uratowane" oraz mini-listy zakupów.
  */
 
 const PRODUCTS_KEY = 'podacie_products_v1';
 const PREFS_KEY = 'podacie_prefs_v1';
+const STATS_KEY = 'podacie_stats_v1';
+const SHOPPING_KEY = 'podacie_shopping_v1';
+
 export const MAX_NAME_LENGTH = 80;
 export const MAX_PRODUCTS = 200;
+export const ESTIMATED_ITEM_VALUE_PLN = 12;
 
 let memoryProducts = [];
 let memoryPrefs = {};
+let memoryStats = { savedCount: 0, wastedCount: 0 };
+let memoryShopping = [];
 let storageFallbackActive = false;
 
 /**
@@ -31,7 +37,7 @@ export function isValidIsoDate(dateStr) {
 }
 
 /**
- * Normalizuje nazwę produktu (przycięcie białych znaków i limit znaków).
+ * Normalizuje nazwę pojedynczego produktu (przycięcie białych znaków i limit 80 znaków).
  * @param {unknown} rawName
  * @returns {string}
  */
@@ -54,7 +60,7 @@ export function createProductId() {
 /**
  * Waliduje i normalizuje tablicę produktów z pamięci lub importu.
  * @param {unknown} rawList
- * @returns {Array<{id: string, name: string, date: string, createdAt: number}>}
+ * @returns {Array<{id: string, name: string, date: string, createdAt: number, tag?: string}>}
  */
 export function sanitizeProductList(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -72,24 +78,17 @@ export function sanitizeProductList(rawList) {
       typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
         ? item.createdAt
         : Date.now();
-    clean.push({ id, name, date, createdAt });
+    const tag = item.tag === 'frozen' || item.tag === 'opened' ? item.tag : undefined;
+    clean.push(tag ? { id, name, date, createdAt, tag } : { id, name, date, createdAt });
     if (clean.length >= MAX_PRODUCTS) break;
   }
   return clean;
 }
 
-/**
- * Informuje UI, czy zapis działa w trybie awaryjnym (bez trwałego localStorage).
- * @returns {boolean}
- */
 export function isStorageFallbackActive() {
   return storageFallbackActive;
 }
 
-/**
- * Odczytuje listę produktów z localStorage (z try/catch i planem awaryjnym).
- * @returns {Array<{id: string, name: string, date: string, createdAt: number}>}
- */
 export function loadProducts() {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -112,11 +111,6 @@ export function loadProducts() {
   }
 }
 
-/**
- * Zapisuje listę produktów do localStorage (lub RAM w trybie awaryjnym).
- * @param {Array<{id: string, name: string, date: string, createdAt: number}>} products
- * @returns {{ ok: boolean, fallback: boolean }}
- */
 export function saveProducts(products) {
   const sanitized = sanitizeProductList(products);
   memoryProducts = sanitized;
@@ -135,15 +129,11 @@ export function saveProducts(products) {
 }
 
 const DEFAULT_PREFS = {
-  theme: 'auto', // 'auto' | 'light' | 'dark'
+  theme: 'auto',
   installBannerDismissed: false,
-  icsReminderDays: 1, // 0 | 1 | 2
+  icsReminderDays: 1,
 };
 
-/**
- * Odczytuje preferencje użytkownika.
- * @returns {{ theme: string, installBannerDismissed: boolean, icsReminderDays: number }}
- */
 export function loadPrefs() {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -167,10 +157,6 @@ export function loadPrefs() {
   }
 }
 
-/**
- * Zapisuje preferencje użytkownika.
- * @param {Partial<{ theme: string, installBannerDismissed: boolean, icsReminderDays: number }>} patch
- */
 export function savePrefs(patch) {
   const current = loadPrefs();
   const next = {
@@ -189,7 +175,89 @@ export function savePrefs(patch) {
       window.localStorage.setItem(PREFS_KEY, JSON.stringify(next));
     }
   } catch {
-    // Celowo ignorujemy błąd zapisu preferencji w trybie awaryjnym.
+    // Tryb awaryjny
   }
   return next;
+}
+
+export function loadStats() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...memoryStats };
+    }
+    const raw = window.localStorage.getItem(STATS_KEY);
+    if (!raw) return { savedCount: 0, wastedCount: 0 };
+    const parsed = JSON.parse(raw);
+    const savedCount =
+      parsed && Number.isInteger(parsed.savedCount) && parsed.savedCount >= 0 ? parsed.savedCount : 0;
+    const wastedCount =
+      parsed && Number.isInteger(parsed.wastedCount) && parsed.wastedCount >= 0 ? parsed.wastedCount : 0;
+    memoryStats = { savedCount, wastedCount };
+    return { ...memoryStats };
+  } catch {
+    return { ...memoryStats };
+  }
+}
+
+export function saveStats(stats) {
+  const next = {
+    savedCount: Math.max(0, Number(stats.savedCount) || 0),
+    wastedCount: Math.max(0, Number(stats.wastedCount) || 0),
+  };
+  memoryStats = next;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(STATS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Tryb awaryjny
+  }
+  return next;
+}
+
+export function loadShoppingList() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return [...memoryShopping];
+    }
+    const raw = window.localStorage.getItem(SHOPPING_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const clean = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const name = sanitizeProductName(item.name);
+      if (!name) continue;
+      const id = typeof item.id === 'string' && item.id ? item.id.slice(0, 64) : createProductId();
+      clean.push({ id, name, checked: Boolean(item.checked) });
+      if (clean.length >= 100) break;
+    }
+    memoryShopping = clean;
+    return clean;
+  } catch {
+    return [...memoryShopping];
+  }
+}
+
+export function saveShoppingList(list) {
+  const clean = Array.isArray(list)
+    ? list
+        .filter((i) => i && typeof i.name === 'string' && sanitizeProductName(i.name))
+        .slice(0, 100)
+        .map((i) => ({
+          id: typeof i.id === 'string' && i.id ? i.id : createProductId(),
+          name: sanitizeProductName(i.name),
+          checked: Boolean(i.checked),
+        }))
+    : [];
+  memoryShopping = clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SHOPPING_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Tryb awaryjny
+  }
+  return clean;
 }

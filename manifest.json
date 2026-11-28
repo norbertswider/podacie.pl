@@ -8,8 +8,8 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#F8FAFC",
-  "theme_color": "#132238",
+  "background_color": "#FAF8F3",
+  "theme_color": "#1F8A3B",
   "categories": ["food", "utilities", "productivity"],
   "icons": [
     {

@@ -3,14 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
   <title>podacie.pl — Pilnuj terminów ważności jedzenia w lodówce</title>
-  <meta name="description" content="Darmowa aplikacja PWA do pilnowania dat ważności jedzenia w lodówce. Szybkie wpisywanie po polsku, eksport do kalendarza i PNG, 100% lokalnie i offline.">
+  <meta name="description" content="Darmowa aplikacja PWA do pilnowania dat ważności jedzenia w lodówce. Dyktuj po polsku bez przecinków, zamrażaj 1-klikowo i oszczędzaj jedzenie offline.">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://podacie.pl/">
 
   <!-- PWA & Mobile -->
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#132238">
+  <meta name="theme-color" content="#FAF8F3" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141513" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -24,7 +26,7 @@
   <meta property="og:locale" content="pl_PL">
   <meta property="og:site_name" content="podacie.pl">
   <meta property="og:title" content="podacie.pl — Nie wyrzucaj jedzenia po dacie">
-  <meta property="og:description" content="Wpisz produkty po polsku (np. Mleko za 4 dni, Szynka 12.12), wyślij do kalendarza lub domownikom. 100% prywatnie w telefonie, bez konta i offline.">
+  <meta property="og:description" content="Dyktuj produkty po polsku, zamrażaj 1-klikowo i dziel się listą z domownikami. 100% lokalnie w telefonie, bez konta i offline.">
   <meta property="og:url" content="https://podacie.pl/">
   <meta property="og:image" content="https://podacie.pl/assets/og-image.png">
   <meta property="og:image:width" content="1200">
@@ -43,12 +45,20 @@
   <header class="app-header">
     <div class="container header-inner">
       <a class="brand" href="/" aria-label="podacie.pl — strona główna">
-        <img class="brand-mark" src="/assets/logo.svg" alt="" width="40" height="40">
+        <img class="brand-mark" src="/assets/logo.svg" alt="" width="34" height="34">
         <span class="brand-wordmark"><span class="brand-po">po</span><span class="brand-dacie">dacie.pl</span></span>
       </a>
       <div class="header-actions">
-        <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Zmień motyw kolorystyczny" title="Motyw: Auto / Jasny / Ciemny">
-          <span id="theme-icon" aria-hidden="true">◐</span>
+        <span id="saved-header-pill" class="saved-badge" title="Szacowana oszczędność (~12 zł / uratowany produkt)">
+          <span aria-hidden="true">🌿</span>
+          <span id="saved-header-text">Uratowano: 0</span>
+        </span>
+        <span class="offline-badge" id="offline-pill" hidden>Offline</span>
+        <button type="button" id="theme-toggle-btn" class="header-btn" aria-label="Zmień motyw kolorystyczny" title="Motyw: Auto / Jasny / Ciemny">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"></path>
+          </svg>
           <span id="theme-label" class="btn-label-desktop">Auto</span>
         </button>
       </div>
@@ -61,18 +71,22 @@
       <p id="install-text" class="install-text"></p>
       <div class="install-controls">
         <button type="button" id="install-action-btn" class="btn btn-sm btn-primary" hidden>Zainstaluj</button>
-        <button type="button" id="install-dismiss-btn" class="icon-btn icon-btn-sm" aria-label="Zamknij podpowiedź instalacji" title="Zamknij">✕</button>
+        <button type="button" id="install-dismiss-btn" class="icon-close-btn" aria-label="Zamknij podpowiedź instalacji" title="Zamknij">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"></path>
+          </svg>
+        </button>
       </div>
     </div>
   </aside>
 
-  <!-- Baner trybu awaryjnego storage / offline -->
+  <!-- Baner trybu awaryjnego storage -->
   <div id="status-banner" class="status-banner" hidden role="status" aria-live="polite"></div>
 
   <!-- Nagłówek wyłącznie do druku / PDF -->
   <section class="print-header" aria-hidden="true">
     <div class="print-brand">
-      <img src="/assets/logo.svg" alt="" width="36" height="36">
+      <img src="/assets/logo.svg" alt="" width="34" height="34">
       <div>
         <strong><span class="brand-po">po</span>dacie.pl</strong> — Lista produktów w lodówce
       </div>
@@ -80,109 +94,224 @@
     <div id="print-date" class="print-date"></div>
   </section>
 
-  <!-- Główny obszar aplikacji (1 kolumna mobile, 2 kolumny PC) -->
+  <!-- Główny obszar aplikacji -->
   <main id="main-content" class="container app-layout">
-    <!-- Lewa kolumna: dodawanie + podgląd + eksport -->
-    <section class="panel add-panel" aria-labelledby="add-heading">
-      <div class="panel-head">
-        <h1 id="add-heading" class="panel-title">Dodaj do lodówki</h1>
-        <span class="hint-pill">Wpisz lub podyktuj klawiaturą</span>
-      </div>
-
-      <form id="add-form" class="add-form" novalidate>
-        <label class="sr-only" for="product-input">Wpisz produkty i daty ważności</label>
-        <textarea
-          id="product-input"
-          class="product-input"
-          rows="2"
-          maxlength="2000"
-          autocomplete="off"
-          autocapitalize="sentences"
-          placeholder="np. Szynka 12.12, Mleko 3,2% za 4 dni, Jogurt jutro"
-        ></textarea>
-
-        <!-- Szybkie przyciski dat (aktywne gdy wpisano nazwę bez daty lub dla wygody) -->
-        <div class="quick-dates" aria-label="Szybki wybór daty">
-          <button type="button" class="chip-btn" data-offset="0">Dziś</button>
-          <button type="button" class="chip-btn" data-offset="1">Jutro</button>
-          <button type="button" class="chip-btn" data-offset="3">+3 dni</button>
-          <button type="button" class="chip-btn" data-offset="7">+7 dni</button>
-          <button type="button" class="chip-btn" data-offset="14">+14 dni</button>
-          <label class="chip-btn chip-date-picker" title="Wybierz dokładną datę z kalendarza">
-            <span>📅 Kalendarz</span>
-            <input type="date" id="manual-date-input" aria-label="Wybierz dokładną datę">
-          </label>
+    <!-- Lewy / górny panel: szybkie dodawanie + karta eksportu -->
+    <aside class="sidebar-col" aria-labelledby="add-heading">
+      <section class="surface-card add-card">
+        <div class="card-head">
+          <h1 id="add-heading" class="card-title">Wrzuć do lodówki</h1>
+          <span class="micro-hint">Dyktuj ciągiem lub pisz</span>
         </div>
 
-        <!-- Podgląd na żywo przed dodaniem -->
-        <div id="live-preview" class="live-preview" hidden aria-live="polite"></div>
+        <form id="add-form" class="add-form" novalidate>
+          <label class="sr-only" for="product-input">Wpisz lub podyktuj produkty i daty ważności</label>
+          <div class="input-shell">
+            <textarea
+              id="product-input"
+              class="product-input"
+              rows="2"
+              maxlength="2000"
+              autocomplete="off"
+              autocapitalize="sentences"
+              placeholder="np. Szynka do 12 grudnia serek wiejski 8 grudnia chleb jutro"
+            ></textarea>
+          </div>
 
-        <div class="form-actions">
+          <!-- Podgląd na żywo z liczbą rozpoznanych produktów i walidacją -->
+          <div id="live-preview" class="live-preview" hidden aria-live="polite"></div>
+          <p id="input-guidance" class="input-guidance" hidden role="alert"></p>
+
+          <!-- Szybkie pigułki dat -->
+          <div class="quick-dates" aria-label="Szybki wybór daty">
+            <button type="button" class="pill-chip" data-offset="0">Dziś</button>
+            <button type="button" class="pill-chip" data-offset="1">Jutro</button>
+            <button type="button" class="pill-chip" data-offset="3">+3 dni</button>
+            <button type="button" class="pill-chip" data-offset="7">+7 dni</button>
+            <button type="button" class="pill-chip" data-offset="14">+14 dni</button>
+            <label class="pill-chip chip-date-picker" title="Wybierz dokładną datę z kalendarza">
+              <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+                <path d="M16 2v4M8 2v4M3 10h18"></path>
+              </svg>
+              <span>Data</span>
+              <input type="date" id="manual-date-input" aria-label="Wybierz dokładną datę">
+            </label>
+          </div>
+
           <button type="submit" id="add-submit-btn" class="btn btn-primary btn-block">
-            Dodaj do listy
+            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"></path>
+            </svg>
+            <span>Dodaj do listy</span>
+          </button>
+        </form>
+      </section>
+
+      <!-- Karta oszczędności (gamifikacja bez serwera) -->
+      <section class="surface-card kitchen-score-card" aria-label="Twoja kuchnia w liczbach">
+        <div class="score-row">
+          <div class="score-icon" aria-hidden="true">🥕</div>
+          <div class="score-text">
+            <strong id="score-headline">0 uratowanych produktów</strong>
+            <span id="score-subline">Każdy zjedzony produkt na czas to ~12 zł w kieszeni.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pasek narzędzi eksportu / udostępniania -->
+      <section class="surface-card actions-card" aria-label="Eksport i udostępnianie listy">
+        <div class="actions-header">
+          <span class="actions-title">Eksport i domownicy</span>
+        </div>
+        <div class="export-bar">
+          <button type="button" id="btn-export-ics" class="action-tile" title="Dodaj przypomnienia do Kalendarza (.ics)">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+              <path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"></path>
+            </svg>
+            <span>Kalendarz</span>
+          </button>
+          <button type="button" id="btn-share-link" class="action-tile" title="Wyślij listę linkiem domownikom">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"></path>
+              <polyline points="16 6 12 2 8 6"></polyline>
+              <line x1="12" y1="2" x2="12" y2="15"></line>
+            </svg>
+            <span>Wyślij link</span>
+          </button>
+          <button type="button" id="btn-export-png" class="action-tile" title="Pobierz kartę listy jako obraz PNG">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            <span>Obraz PNG</span>
+          </button>
+          <button type="button" id="btn-export-pdf" class="action-tile" title="Drukuj lub zapisz jako PDF">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+            <span>Drukuj / PDF</span>
           </button>
         </div>
-      </form>
+      </section>
+    </aside>
 
-      <!-- Podsumowanie sygnalizacji + narzędzia eksportu -->
-      <div class="tools-box">
-        <div class="summary-strip" aria-label="Podsumowanie stanu lodówki">
-          <span class="stat-pill stat-urgent"><span class="dot dot-urgent"></span><span id="count-urgent">0</span> pilne</span>
-          <span class="stat-pill stat-warning"><span class="dot dot-warning"></span><span id="count-warning">0</span> 2–3 dni</span>
-          <span class="stat-pill stat-ok"><span class="dot dot-ok"></span><span id="count-ok">0</span> świeże</span>
-        </div>
-
-        <div class="export-grid">
-          <button type="button" id="btn-export-ics" class="btn btn-secondary">
-            <span aria-hidden="true">📅</span> Do Kalendarza
+    <!-- Prawa / główna karta: Zakładki Lodówka / Na zakupy -->
+    <section class="surface-card list-card" aria-labelledby="list-heading">
+      <div class="list-top">
+        <div class="mode-tabs" role="tablist" aria-label="Widok kuchni">
+          <button type="button" id="tab-fridge" class="mode-tab is-active" role="tab" aria-selected="true">
+            <span>Twoja lodówka</span>
+            <span id="tab-fridge-count" class="tab-badge">0</span>
           </button>
-          <button type="button" id="btn-share-link" class="btn btn-secondary">
-            <span aria-hidden="true">🔗</span> Wyślij listę
+          <button type="button" id="tab-shopping" class="mode-tab" role="tab" aria-selected="false">
+            <span>Na zakupy</span>
+            <span id="tab-shopping-count" class="tab-badge">0</span>
           </button>
-          <button type="button" id="btn-export-png" class="btn btn-secondary">
-            <span aria-hidden="true">🖼️</span> Pobierz PNG
-          </button>
-          <button type="button" id="btn-export-pdf" class="btn btn-secondary">
-            <span aria-hidden="true">📄</span> Drukuj / PDF
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- Prawa kolumna: posortowana lista produktów -->
-    <section class="panel list-panel" aria-labelledby="list-heading">
-      <div class="list-header">
-        <div>
-          <h2 id="list-heading" class="panel-title">Twoja lodówka</h2>
-          <p id="list-subtitle" class="list-subtitle">Posortowane od najbardziej pilnych</p>
         </div>
         <button type="button" id="btn-clear-expired" class="btn btn-danger-ghost btn-sm" hidden>
           Usuń przeterminowane
         </button>
       </div>
 
-      <!-- Filtr tekstowy (szczególnie wygodny przy większej liczbie produktów i na PC) -->
-      <div id="filter-bar" class="filter-bar" hidden>
-        <label class="sr-only" for="filter-input">Szukaj na liście</label>
-        <input
-          type="search"
-          id="filter-input"
-          class="filter-input"
-          placeholder="Szukaj produktu na liście…"
-          autocomplete="off"
-        >
+      <!-- Widok 1: Lodówka -->
+      <div id="fridge-view">
+        <h2 id="list-heading" class="sr-only">Twoja lodówka</h2>
+        <p id="list-subtitle" class="list-subtitle">Posortowane od najbardziej pilnych</p>
+
+        <!-- Interaktywne pigułki filtrowania -->
+        <div class="filter-pills" role="tablist" aria-label="Filtruj według terminu">
+          <button type="button" class="filter-pill is-active" data-filter="all" role="tab" aria-selected="true">
+            Wszystkie <span id="count-all" class="pill-count">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-filter="urgent" role="tab" aria-selected="false">
+            <span class="dot dot-urgent"></span>Pilne <span id="count-urgent" class="pill-count">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-filter="warning" role="tab" aria-selected="false">
+            <span class="dot dot-warning"></span>2–3 dni <span id="count-warning" class="pill-count">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-filter="ok" role="tab" aria-selected="false">
+            <span class="dot dot-ok"></span>Świeże <span id="count-ok" class="pill-count">0</span>
+          </button>
+        </div>
+
+        <!-- Szukaj na liście (widoczne od 4+ produktów) -->
+        <div id="filter-bar" class="search-bar" hidden>
+          <svg class="search-icon ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+          </svg>
+          <label class="sr-only" for="filter-input">Szukaj w lodówce</label>
+          <input
+            type="search"
+            id="filter-input"
+            class="search-input"
+            placeholder="Szukaj w lodówce…"
+            autocomplete="off"
+          >
+        </div>
+
+        <!-- Wyróżniona sekcja "Priorytet na dziś" (gdy coś wygasa dziś/jutro/po dacie) -->
+        <div id="priority-section" class="priority-box" hidden>
+          <div class="section-banner section-banner-urgent">
+            <span class="banner-title">Zjedz w pierwszej kolejności</span>
+            <span id="priority-count-label" class="banner-meta"></span>
+          </div>
+          <ul id="priority-list" class="product-list" aria-live="polite"></ul>
+        </div>
+
+        <!-- Sekcja pozostałych produktów -->
+        <div id="regular-section" hidden>
+          <div id="regular-banner" class="section-banner" hidden>
+            <span class="banner-title">Spokojnie w lodówce</span>
+          </div>
+          <ul id="product-list" class="product-list" aria-live="polite"></ul>
+        </div>
+
+        <div id="empty-state" class="empty-state">
+          <div class="empty-badge" aria-hidden="true">🥗</div>
+          <p class="empty-title">Lodówka czeka na pierwszy wpis</p>
+          <p class="empty-desc">
+            Podyktuj jednym ciągiem, np. <code>Szynka do 12 grudnia chleb jutro</code>.
+          </p>
+          <button type="button" id="btn-demo-items" class="btn btn-secondary btn-sm">
+            Wstaw 3 przykładowe produkty
+          </button>
+        </div>
       </div>
 
-      <ul id="product-list" class="product-list" aria-live="polite"></ul>
-
-      <div id="empty-state" class="empty-state">
-        <p class="empty-title">Lodówka jest jeszcze pusta</p>
-        <p class="empty-desc">
-          Wpisz powyżej produkt i termin, np. <code>Mleko za 4 dni</code> albo <code>Szynka 12.12</code>.
-        </p>
-        <button type="button" id="btn-demo-items" class="btn btn-secondary btn-sm">
-          Wstaw 3 przykładowe produkty
-        </button>
+      <!-- Widok 2: Mini-lista "Na zakupy" -->
+      <div id="shopping-view" class="shopping-view" hidden>
+        <p class="list-subtitle">Produkty dodane po zjedzeniu albo wpisane przed wyjściem do sklepu.</p>
+        <form id="shopping-form" class="shopping-add-row" novalidate>
+          <label class="sr-only" for="shopping-input">Dodaj produkt do kupienia</label>
+          <input
+            type="text"
+            id="shopping-input"
+            class="search-input shopping-input"
+            maxlength="80"
+            placeholder="Co dokupić? np. Mleko, Jajka…"
+            autocomplete="off"
+          >
+          <button type="submit" class="btn btn-primary btn-sm">Dodaj</button>
+        </form>
+        <ul id="shopping-list" class="product-list" aria-live="polite"></ul>
+        <div id="shopping-empty" class="empty-state">
+          <div class="empty-badge" aria-hidden="true">🛒</div>
+          <p class="empty-title">Lista zakupów jest pusta</p>
+          <p class="empty-desc">
+            Gdy odhaczysz zjedzony produkt w lodówce, kliknij <strong>+ Na zakupy</strong> na pasku na dole.
+          </p>
+        </div>
+        <div id="shopping-footer-actions" class="shopping-footer-actions" hidden>
+          <button type="button" id="btn-clear-bought" class="btn btn-danger-ghost btn-sm">
+            Wyczyść kupione
+          </button>
+        </div>
       </div>
     </section>
   </main>
@@ -205,28 +334,33 @@
     </div>
   </footer>
 
-  <!-- Pasek Cofnij (Undo Toast - 5 sekund) -->
+  <!-- Pasek Cofnij + Szybki skrót "+ Na zakupy" (Undo Toast - 5 sekund) -->
   <div id="undo-toast" class="toast" hidden role="status" aria-live="polite">
     <span id="toast-message" class="toast-message"></span>
-    <button type="button" id="toast-undo-btn" class="toast-undo-btn" hidden>Cofnij</button>
+    <div class="toast-actions">
+      <button type="button" id="toast-shop-btn" class="toast-shop-btn" hidden>+ Na zakupy</button>
+      <button type="button" id="toast-undo-btn" class="toast-undo-btn" hidden>Cofnij</button>
+    </div>
   </div>
 
-  <!-- Modal: Edycja produktu (bezpieczna, bez przypadkowych zmian) -->
-  <dialog id="edit-dialog" class="modal-dialog" aria-labelledby="edit-dialog-title">
+  <!-- Modal / Bottom Sheet: Edycja produktu + akcje kuchenne -->
+  <dialog id="edit-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-dialog-title">
     <form id="edit-form" class="modal-card" method="dialog">
-      <h2 id="edit-dialog-title" class="modal-title">Edytuj produkt</h2>
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <h1 id="edit-dialog-title" class="modal-title">Edytuj produkt</h1>
       <div class="modal-field">
         <label for="edit-name-input" class="modal-label">Nazwa produktu</label>
-        <input type="text" id="edit-name-input" class="modal-input" maxlength="80" required>
+        <input type="text" id="edit-name-input" class="modal-input" maxlength="80" required autofocus>
       </div>
       <div class="modal-field">
         <label for="edit-date-input" class="modal-label">Data ważności</label>
         <input type="date" id="edit-date-input" class="modal-input" required>
       </div>
-      <div class="quick-dates modal-quick-dates" aria-label="Szybkie przedłużenie terminu">
-        <button type="button" class="chip-btn" data-edit-offset="1">+1 dzień</button>
-        <button type="button" class="chip-btn" data-edit-offset="3">+3 dni</button>
-        <button type="button" class="chip-btn" data-edit-offset="7">+7 dni</button>
+      <div class="quick-dates modal-quick-dates" aria-label="Szybkie akcje kuchenne">
+        <button type="button" id="edit-freeze-btn" class="pill-chip pill-chip-frost">❄️ Zamroź (+30 dni)</button>
+        <button type="button" id="edit-open-btn" class="pill-chip pill-chip-open">🥛 Otwarte (+3 dni)</button>
+        <button type="button" class="pill-chip" data-edit-offset="1">+1 dzień</button>
+        <button type="button" class="pill-chip" data-edit-offset="7">+7 dni</button>
       </div>
       <p id="edit-error" class="modal-error" hidden></p>
       <div class="modal-actions">
@@ -236,16 +370,17 @@
     </form>
   </dialog>
 
-  <!-- Modal: Ustawienia przypomnienia przed eksportem .ics (+ fallback awaryjny) -->
-  <dialog id="ics-dialog" class="modal-dialog" aria-labelledby="ics-dialog-title">
+  <!-- Modal / Bottom Sheet: Przypomnienie .ics -->
+  <dialog id="ics-dialog" class="modal-dialog" closedby="any" aria-labelledby="ics-dialog-title">
     <div class="modal-card">
-      <h2 id="ics-dialog-title" class="modal-title">Dodaj do Kalendarza (.ics)</h2>
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <h1 id="ics-dialog-title" class="modal-title">Dodaj do Kalendarza (.ics)</h1>
       <p id="ics-dialog-desc" class="modal-desc"></p>
       <fieldset class="radio-group">
         <legend class="modal-label">Kiedy przypomnieć o 17:00?</legend>
         <label class="radio-option">
           <input type="radio" name="ics-reminder" value="1" checked>
-          <span>1 dzień przed końcem terminu (domyślnie)</span>
+          <span>1 dzień przed końcem terminu</span>
         </label>
         <label class="radio-option">
           <input type="radio" name="ics-reminder" value="2">
@@ -257,34 +392,36 @@
         </label>
       </fieldset>
       <div id="ics-fallback-box" class="fallback-box" hidden>
-        <p class="modal-desc">Jeśli kalendarz nie otworzył się automatycznie, użyj bezpośredniego linku poniżej:</p>
-        <a id="ics-fallback-link" class="btn btn-secondary btn-block" download="podacie-terminy.ics" href="#">Pobierz plik .ics ręcznie</a>
+        <p class="modal-desc">Jeśli kalendarz nie otworzył się automatycznie, pobierz plik ręcznie:</p>
+        <a id="ics-fallback-link" class="btn btn-secondary btn-block" download="podacie-terminy.ics" href="#">Pobierz plik .ics</a>
       </div>
       <div class="modal-actions">
         <button type="button" id="ics-cancel-btn" class="btn btn-secondary">Zamknij</button>
-        <button type="button" id="ics-confirm-btn" class="btn btn-primary">Generuj przypomnienie</button>
+        <button type="button" id="ics-confirm-btn" class="btn btn-primary" autofocus>Generuj przypomnienie</button>
       </div>
     </div>
   </dialog>
 
-  <!-- Modal: Import listy z linku #lista=... -->
-  <dialog id="import-dialog" class="modal-dialog" aria-labelledby="import-dialog-title">
+  <!-- Modal / Bottom Sheet: Import z linku #lista=... -->
+  <dialog id="import-dialog" class="modal-dialog" closedby="closerequest" aria-labelledby="import-dialog-title">
     <div class="modal-card">
-      <h2 id="import-dialog-title" class="modal-title">Otrzymano listę produktów</h2>
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <h1 id="import-dialog-title" class="modal-title">Otrzymano listę produktów</h1>
       <p id="import-summary" class="modal-desc"></p>
       <ul id="import-preview-list" class="import-preview-list"></ul>
       <div class="modal-actions modal-actions-stack">
         <button type="button" id="import-merge-btn" class="btn btn-primary">Dopisz do mojej listy</button>
         <button type="button" id="import-replace-btn" class="btn btn-secondary">Zastąp moją listę</button>
-        <button type="button" id="import-cancel-btn" class="btn btn-danger-ghost">Anuluj</button>
+        <button type="button" id="import-cancel-btn" class="btn btn-danger-ghost" autofocus>Anuluj</button>
       </div>
     </div>
   </dialog>
 
-  <!-- Modal: Fallback udostępniania linku / PNG / info Partner -->
-  <dialog id="info-dialog" class="modal-dialog" aria-labelledby="info-dialog-title">
+  <!-- Modal / Bottom Sheet: Info / Schowek / PNG fallback -->
+  <dialog id="info-dialog" class="modal-dialog" closedby="any" aria-labelledby="info-dialog-title">
     <div class="modal-card">
-      <h2 id="info-dialog-title" class="modal-title">Informacja</h2>
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <h1 id="info-dialog-title" class="modal-title">Informacja</h1>
       <p id="info-dialog-body" class="modal-desc"></p>
       <div id="info-share-box" class="modal-field" hidden>
         <label for="info-share-url" class="modal-label">Link do skopiowania</label>
@@ -295,7 +432,7 @@
       </div>
       <div class="modal-actions">
         <button type="button" id="info-copy-btn" class="btn btn-secondary" hidden>Zaznacz i kopiuj</button>
-        <button type="button" id="info-close-btn" class="btn btn-primary">Zamknij</button>
+        <button type="button" id="info-close-btn" class="btn btn-primary" autofocus>Zamknij</button>
       </div>
     </div>
   </dialog>

@@ -1,14 +1,14 @@
 /**
  * @file app.js
- * Główny kontroler UI aplikacji podacie.pl.
- * Bezpieczeństwo: absolutny zakaz innerHTML / outerHTML / insertAdjacentHTML / eval.
- * Wszelkie elementy DOM tworzone są przez createElement + textContent.
+ * Główny kontroler UI aplikacji podacie.pl ("Ciepła Kuchnia").
+ * Bezpieczeństwo: zero innerHTML / outerHTML / insertAdjacentHTML / eval.
  */
 
 import {
   addDays,
   formatDisplayDate,
   formatPolishTodayLong,
+  getFoodIcon,
   getLocalToday,
   getProductStatus,
   parseBatchInput,
@@ -16,6 +16,7 @@ import {
   toIsoDate,
 } from './parser.js';
 import {
+  ESTIMATED_ITEM_VALUE_PLN,
   MAX_NAME_LENGTH,
   MAX_PRODUCTS,
   createProductId,
@@ -23,18 +24,31 @@ import {
   isValidIsoDate,
   loadPrefs,
   loadProducts,
+  loadShoppingList,
+  loadStats,
   sanitizeProductName,
   savePrefs,
   saveProducts,
+  saveShoppingList,
+  saveStats,
 } from './storage.js';
 import { buildIcsCalendar } from './ics.js';
 import { HASH_PREFIX, decodeShareHash, encodeShareHash } from './share.js';
 import { renderListToPng } from './export-png.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const LONG_NO_DATE_THRESHOLD = 40;
+const NO_DATE_GUIDANCE_MSG =
+  "Nie rozpoznałem daty — podaj np. 'Szynka 12 grudnia, Chleb jutro' albo kliknij datę poniżej";
+
 // Stan aplikacji
 let products = [];
+let shoppingList = [];
 let prefs = loadPrefs();
-let lastDeleted = null; // { items: Array, timerId: number }
+let stats = loadStats();
+let activeMode = 'fridge'; // 'fridge' | 'shopping'
+let activeFilter = 'all'; // 'all' | 'urgent' | 'warning' | 'ok'
+let lastDeleted = null;
 let toastTimerId = null;
 let deferredInstallPrompt = null;
 let pendingIcsItems = [];
@@ -48,17 +62,43 @@ const els = {
   productInput: document.getElementById('product-input'),
   manualDateInput: document.getElementById('manual-date-input'),
   livePreview: document.getElementById('live-preview'),
+  inputGuidance: document.getElementById('input-guidance'),
   addSubmitBtn: document.getElementById('add-submit-btn'),
   quickDateBtns: document.querySelectorAll('.quick-dates [data-offset]'),
 
+  savedHeaderText: document.getElementById('saved-header-text'),
+  scoreHeadline: document.getElementById('score-headline'),
+  scoreSubline: document.getElementById('score-subline'),
+
+  tabFridge: document.getElementById('tab-fridge'),
+  tabShopping: document.getElementById('tab-shopping'),
+  tabFridgeCount: document.getElementById('tab-fridge-count'),
+  tabShoppingCount: document.getElementById('tab-shopping-count'),
+  fridgeView: document.getElementById('fridge-view'),
+  shoppingView: document.getElementById('shopping-view'),
+
+  prioritySection: document.getElementById('priority-section'),
+  priorityCountLabel: document.getElementById('priority-count-label'),
+  priorityList: document.getElementById('priority-list'),
+  regularSection: document.getElementById('regular-section'),
+  regularBanner: document.getElementById('regular-banner'),
   productList: document.getElementById('product-list'),
   emptyState: document.getElementById('empty-state'),
   filterBar: document.getElementById('filter-bar'),
   filterInput: document.getElementById('filter-input'),
+  filterPills: document.querySelectorAll('.filter-pill[data-filter]'),
   listSubtitle: document.getElementById('list-subtitle'),
   btnClearExpired: document.getElementById('btn-clear-expired'),
   btnDemoItems: document.getElementById('btn-demo-items'),
 
+  shoppingForm: document.getElementById('shopping-form'),
+  shoppingInput: document.getElementById('shopping-input'),
+  shoppingList: document.getElementById('shopping-list'),
+  shoppingEmpty: document.getElementById('shopping-empty'),
+  shoppingFooterActions: document.getElementById('shopping-footer-actions'),
+  btnClearBought: document.getElementById('btn-clear-bought'),
+
+  countAll: document.getElementById('count-all'),
   countUrgent: document.getElementById('count-urgent'),
   countWarning: document.getElementById('count-warning'),
   countOk: document.getElementById('count-ok'),
@@ -70,8 +110,9 @@ const els = {
   btnPartnerInfo: document.getElementById('btn-partner-info'),
 
   themeToggleBtn: document.getElementById('theme-toggle-btn'),
-  themeIcon: document.getElementById('theme-icon'),
   themeLabel: document.getElementById('theme-label'),
+  themeMeta: document.querySelector('meta[name="color-scheme"]'),
+  offlinePill: document.getElementById('offline-pill'),
 
   installBanner: document.getElementById('install-banner'),
   installText: document.getElementById('install-text'),
@@ -82,12 +123,15 @@ const els = {
 
   toast: document.getElementById('undo-toast'),
   toastMessage: document.getElementById('toast-message'),
+  toastShopBtn: document.getElementById('toast-shop-btn'),
   toastUndoBtn: document.getElementById('toast-undo-btn'),
 
   editDialog: document.getElementById('edit-dialog'),
   editForm: document.getElementById('edit-form'),
   editNameInput: document.getElementById('edit-name-input'),
   editDateInput: document.getElementById('edit-date-input'),
+  editFreezeBtn: document.getElementById('edit-freeze-btn'),
+  editOpenBtn: document.getElementById('edit-open-btn'),
   editQuickBtns: document.querySelectorAll('[data-edit-offset]'),
   editError: document.getElementById('edit-error'),
   editCancelBtn: document.getElementById('edit-cancel-btn'),
@@ -117,9 +161,48 @@ const els = {
   infoCloseBtn: document.getElementById('info-close-btn'),
 };
 
-/**
- * Bezpieczne otwieranie i zamykanie <dialog> z planem awaryjnym dla starszych przeglądarek.
- */
+function createSvgIcon(kind) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  if (kind === 'check') {
+    svg.setAttribute('class', 'ui-icon ui-icon-sm');
+    svg.setAttribute('stroke-width', '2.8');
+    const poly = document.createElementNS(SVG_NS, 'polyline');
+    poly.setAttribute('points', '20 6 9 17 4 12');
+    svg.appendChild(poly);
+    return svg;
+  }
+
+  svg.setAttribute('class', 'ui-icon');
+  svg.setAttribute('stroke-width', '1.85');
+
+  if (kind === 'calendar') {
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', '3');
+    rect.setAttribute('y', '4');
+    rect.setAttribute('width', '18');
+    rect.setAttribute('height', '18');
+    rect.setAttribute('rx', '2');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M16 2v4M8 2v4M3 10h18');
+    svg.append(rect, path);
+    return svg;
+  }
+
+  const path1 = document.createElementNS(SVG_NS, 'path');
+  path1.setAttribute('d', 'M12 20h9');
+  const path2 = document.createElementNS(SVG_NS, 'path');
+  path2.setAttribute('d', 'M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z');
+  svg.append(path1, path2);
+  return svg;
+}
+
 function openDialog(dialog) {
   if (!dialog) return;
   if (typeof dialog.showModal === 'function') {
@@ -132,15 +215,32 @@ function openDialog(dialog) {
 function closeDialog(dialog) {
   if (!dialog) return;
   if (typeof dialog.close === 'function') {
-    if (dialog.open) dialog.close();
+    if (dialog.open) {
+      dialog.close();
+      dialog.returnValue = '';
+    }
   } else {
     dialog.removeAttribute('open');
   }
 }
 
-/**
- * Sortuje produkty od najbardziej pilnych (najbliższa data / przeterminowane pierwsze).
- */
+function setupDialogLightDismiss() {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e, dialog);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && outside(e, dialog)) closeDialog(dialog);
+    });
+  }
+}
+
 function getSortedProducts() {
   return [...products].sort((a, b) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
@@ -148,19 +248,13 @@ function getSortedProducts() {
   });
 }
 
-/**
- * Aktualizuje baner trybu awaryjnego storage lub statusu offline.
- */
 function updateStatusBanner() {
-  const messages = [];
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  els.offlinePill.hidden = !isOffline;
+
   if (isStorageFallbackActive()) {
-    messages.push('Tryb tymczasowy: pamięć przeglądarki jest zablokowana — dane znikną po zamknięciu karty.');
-  }
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    messages.push('Pracujesz w trybie offline — wszystko działa lokalnie w telefonie.');
-  }
-  if (messages.length > 0) {
-    els.statusBanner.textContent = messages.join(' ');
+    els.statusBanner.textContent =
+      'Tryb tymczasowy: pamięć przeglądarki jest zablokowana — dane znikną po zamknięciu karty.';
     els.statusBanner.hidden = false;
   } else {
     els.statusBanner.hidden = true;
@@ -168,24 +262,50 @@ function updateStatusBanner() {
   }
 }
 
-/**
- * Zapisuje listę i odświeża widok.
- */
+function renderStats() {
+  const count = stats.savedCount;
+  const pln = count * ESTIMATED_ITEM_VALUE_PLN;
+  els.savedHeaderText.textContent = count > 0 ? `Uratowano: ${count} (~${pln} zł)` : 'Uratowano: 0';
+  if (count === 0) {
+    els.scoreHeadline.textContent = '0 uratowanych produktów';
+    els.scoreSubline.textContent = 'Każdy zjedzony produkt na czas to ~12 zł w kieszeni.';
+  } else {
+    const word = count === 1 ? 'uratowany produkt' : count >= 2 && count <= 4 ? 'uratowane produkty' : 'uratowanych produktów';
+    els.scoreHeadline.textContent = `${count} ${word} (~${pln} zł)`;
+    els.scoreSubline.textContent = 'Świetnie Ci idzie — zero marnowania w kuchni!';
+  }
+}
+
 function commitProducts() {
   saveProducts(products);
+  saveStats(stats);
   updateStatusBanner();
+  renderStats();
   renderList();
 }
 
-/**
- * Pokazuje krótki pasek powiadomienia (opcjonalnie z przyciskiem Cofnij na 5s).
- */
-function showToast(message, undoHandler = null) {
+function showToast(message, options = {}) {
+  const { undoHandler = null, shopName = null } =
+    typeof options === 'function' ? { undoHandler: options } : options;
+
   if (toastTimerId) {
     clearTimeout(toastTimerId);
     toastTimerId = null;
   }
   els.toastMessage.textContent = message;
+
+  if (shopName) {
+    els.toastShopBtn.hidden = false;
+    els.toastShopBtn.onclick = () => {
+      addShoppingItem(shopName);
+      els.toastShopBtn.hidden = true;
+      els.toastMessage.textContent = `Dodano „${shopName}” na zakupy`;
+    };
+  } else {
+    els.toastShopBtn.hidden = true;
+    els.toastShopBtn.onclick = null;
+  }
+
   if (typeof undoHandler === 'function') {
     els.toastUndoBtn.hidden = false;
     els.toastUndoBtn.onclick = () => {
@@ -196,6 +316,7 @@ function showToast(message, undoHandler = null) {
     els.toastUndoBtn.hidden = true;
     els.toastUndoBtn.onclick = null;
   }
+
   els.toast.hidden = false;
   toastTimerId = setTimeout(hideToast, 5000);
 }
@@ -206,17 +327,21 @@ function hideToast() {
     toastTimerId = null;
   }
   els.toast.hidden = true;
+  els.toastShopBtn.onclick = null;
   els.toastUndoBtn.onclick = null;
 }
 
 /**
- * Tworzy i renderuje podgląd rozpoznanych wpisów podczas pisania w formularzu.
+ * Podgląd na żywo z dokładną liczbą rozpoznanych produktów oraz ochroną przed długim tekstem bez daty (Bug 4).
  */
 function renderLivePreview() {
   const raw = els.productInput.value;
+  const trimmed = raw.trim();
   const entries = parseBatchInput(raw);
 
   els.livePreview.replaceChildren();
+  els.inputGuidance.hidden = true;
+  els.inputGuidance.textContent = '';
 
   const hasMissingDate = entries.some((e) => e.status === 'missing-date');
   els.quickDateBtns.forEach((btn) => {
@@ -228,7 +353,27 @@ function renderLivePreview() {
     return;
   }
 
+  const validEntries = entries.filter((e) => e.status === 'valid' && e.name && e.date);
+  const invalidEntries = entries.filter((e) => e.status === 'invalid');
+
+  // Bug 4: długi tekst (> 40 znaków) bez rozpoznanej daty -> wyraźna podpowiedź, zero cichego "Dziś"
+  if (trimmed.length > LONG_NO_DATE_THRESHOLD && validEntries.length === 0 && invalidEntries.length === 0) {
+    els.inputGuidance.textContent = NO_DATE_GUIDANCE_MSG;
+    els.inputGuidance.hidden = false;
+  }
+
   els.livePreview.hidden = false;
+
+  const summary = document.createElement('div');
+  summary.className = 'preview-summary';
+  summary.textContent =
+    validEntries.length > 0
+      ? `Rozpoznano produktów z datą: ${validEntries.length}`
+      : 'Podgląd wpisu (wybierz lub dopisz datę):';
+
+  const chipsWrap = document.createElement('div');
+  chipsWrap.className = 'preview-chips';
+
   for (const entry of entries) {
     const chip = document.createElement('span');
     chip.className = 'preview-chip';
@@ -237,21 +382,24 @@ function renderLivePreview() {
       chip.classList.add('is-valid');
       const status = getProductStatus(entry.date);
       const labelName = entry.name || 'Produkt';
-      chip.textContent = `✓ ${labelName} → ${status.label} (${status.displayDate})`;
+      const icon = getFoodIcon(labelName);
+      chip.textContent = `${icon} ${labelName} → ${status.label} (${status.displayDate})`;
     } else if (entry.status === 'missing-date') {
       chip.classList.add('is-missing');
-      chip.textContent = `? ${entry.name} — kliknij datę powyżej`;
+      chip.textContent = `? ${entry.name} — brak daty`;
     } else {
       chip.classList.add('is-invalid');
       chip.textContent = `⚠ ${entry.error || 'Błędna data'}`;
     }
 
-    els.livePreview.appendChild(chip);
+    chipsWrap.appendChild(chip);
   }
+
+  els.livePreview.append(summary, chipsWrap);
 }
 
 /**
- * Dodaje przetworzone wpisy do listy produktów.
+ * Dodaje przetworzone wpisy do listy produktów (z twardą blokadą przy długim tekście bez daty).
  */
 function handleAddSubmit(event) {
   event.preventDefault();
@@ -267,17 +415,17 @@ function handleAddSubmit(event) {
   const missingDateItems = entries.filter((e) => e.status === 'missing-date');
 
   if (invalidItems.length > 0 && validItems.length === 0) {
-    showToast(invalidItems[0].error || 'Popraw nieprawidłową datę.');
-    return;
-  }
-
-  if (missingDateItems.length > 0 && validItems.length === 0) {
-    showToast('Wybierz datę z przycisków powyżej (Dziś, Jutro, +3 dni…).');
+    els.inputGuidance.textContent = invalidItems[0].error || 'Popraw nieprawidłową datę.';
+    els.inputGuidance.hidden = false;
     return;
   }
 
   if (validItems.length === 0) {
-    showToast('Podaj nazwę produktu oraz termin ważności.');
+    els.inputGuidance.textContent =
+      raw.length > LONG_NO_DATE_THRESHOLD
+        ? NO_DATE_GUIDANCE_MSG
+        : 'Nie rozpoznałem daty — kliknij przycisk daty poniżej (np. Dziś, Jutro, +3 dni).';
+    els.inputGuidance.hidden = false;
     return;
   }
 
@@ -287,17 +435,20 @@ function handleAddSubmit(event) {
     return;
   }
 
-  const toAdd = validItems.slice(0, remainingCapacity).map((entry) => ({
-    id: createProductId(),
-    name: sanitizeProductName(entry.name),
-    date: entry.date,
-    createdAt: Date.now(),
-  }));
+  const toAdd = validItems.slice(0, remainingCapacity).map((entry) => {
+    const base = {
+      id: createProductId(),
+      name: sanitizeProductName(entry.name),
+      date: entry.date,
+      createdAt: Date.now(),
+    };
+    if (entry.tag) base.tag = entry.tag;
+    return base;
+  });
 
   products.push(...toAdd);
   commitProducts();
 
-  // Jeśli zostały pozycje bez daty lub błędne, zostaw je w polu do poprawy
   const leftover = [...missingDateItems, ...invalidItems].map((e) => e.raw);
   els.productInput.value = leftover.join(', ');
   renderLivePreview();
@@ -310,8 +461,7 @@ function handleAddSubmit(event) {
 }
 
 /**
- * Obsługuje kliknięcie kafelka szybkiej daty lub wybór daty z kalendarza.
- * Jeśli w polu wpisano samą nazwę (lub ostatni element nie ma daty), dopina datę i dodaje!
+ * Dopina datę klikniętą z przycisku do pozycji bez daty i od razu dodaje.
  */
 function applyQuickDateIso(isoDate) {
   if (!isValidIsoDate(isoDate)) return;
@@ -325,7 +475,6 @@ function applyQuickDateIso(isoDate) {
   }
 
   const entries = parseBatchInput(raw);
-  // Jeśli wszystkie lub część wpisów nie ma daty — dopisz tę datę tym wpisom
   let updatedAny = false;
   const rebuilt = entries.map((entry) => {
     if (entry.status === 'missing-date' && entry.name) {
@@ -338,20 +487,147 @@ function applyQuickDateIso(isoDate) {
   if (updatedAny) {
     els.productInput.value = rebuilt.join(', ');
     renderLivePreview();
-    // Jeśli wszystkie pozycje są teraz poprawne, dodaj od razu 1-klikowo!
     const check = parseBatchInput(els.productInput.value);
     if (check.length > 0 && check.every((e) => e.status === 'valid')) {
       els.addForm.requestSubmit();
     }
   } else {
-    // Dopisz do końca tekstu jeśli brakowało
     els.productInput.value = `${raw} ${displayDate}`;
     renderLivePreview();
   }
 }
 
+function setActiveMode(mode) {
+  activeMode = mode === 'shopping' ? 'shopping' : 'fridge';
+  const isFridge = activeMode === 'fridge';
+  els.tabFridge.classList.toggle('is-active', isFridge);
+  els.tabFridge.setAttribute('aria-selected', isFridge ? 'true' : 'false');
+  els.tabShopping.classList.toggle('is-active', !isFridge);
+  els.tabShopping.setAttribute('aria-selected', !isFridge ? 'true' : 'false');
+  els.fridgeView.hidden = !isFridge;
+  els.shoppingView.hidden = isFridge;
+}
+
+function setActiveFilter(filterName) {
+  activeFilter = ['all', 'urgent', 'warning', 'ok'].includes(filterName) ? filterName : 'all';
+  els.filterPills.forEach((pill) => {
+    const isMatch = pill.dataset.filter === activeFilter;
+    pill.classList.toggle('is-active', isMatch);
+    pill.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+  });
+  renderList();
+}
+
+function getFreshnessWidthClass(pct) {
+  if (pct <= 15) return 'fresh-w-1';
+  if (pct <= 32) return 'fresh-w-2';
+  if (pct <= 58) return 'fresh-w-3';
+  if (pct <= 82) return 'fresh-w-4';
+  return 'fresh-w-5';
+}
+
+function buildProductRow(item, status) {
+  const li = document.createElement('li');
+  li.className = `product-card level-${status.level}`;
+
+  // Okrągły checkbox po lewej (1 klik ✓ -> Zjedzone)
+  const doneBtn = document.createElement('button');
+  doneBtn.type = 'button';
+  doneBtn.className = 'check-btn';
+  doneBtn.title = `Zjedzone / usuń: ${item.name}`;
+  doneBtn.setAttribute('aria-label', `Zjedzone, usuń ${item.name}`);
+  const ring = document.createElement('span');
+  ring.className = 'check-ring';
+  ring.appendChild(createSvgIcon('check'));
+  doneBtn.appendChild(ring);
+  doneBtn.addEventListener('click', () => removeSingleProduct(item.id));
+
+  // Ikonka kategorii jedzenia
+  const foodBadge = document.createElement('span');
+  foodBadge.className = 'food-badge';
+  foodBadge.setAttribute('aria-hidden', 'true');
+  foodBadge.textContent = item.tag === 'frozen' ? '❄️' : getFoodIcon(item.name);
+
+  const infoDiv = document.createElement('div');
+  infoDiv.className = 'product-info';
+
+  const title = document.createElement('h3');
+  title.className = 'product-name';
+  title.textContent = item.name;
+
+  const meta = document.createElement('div');
+  meta.className = 'product-meta';
+
+  const badge = document.createElement('span');
+  badge.className = 'status-badge';
+  badge.textContent = status.label;
+
+  const dateSpan = document.createElement('span');
+  dateSpan.className = 'product-date';
+  dateSpan.textContent = status.displayDate;
+
+  meta.append(badge);
+  if (item.tag === 'frozen') {
+    const tagPill = document.createElement('span');
+    tagPill.className = 'tag-pill tag-frozen';
+    tagPill.textContent = 'Zamrożone';
+    meta.append(tagPill);
+  } else if (item.tag === 'opened') {
+    const tagPill = document.createElement('span');
+    tagPill.className = 'tag-pill tag-opened';
+    tagPill.textContent = 'Otwarte';
+    meta.append(tagPill);
+  }
+  meta.append(dateSpan);
+
+  // Pasek świeżości
+  const track = document.createElement('div');
+  track.className = 'fresh-track';
+  track.setAttribute('aria-hidden', 'true');
+  const fill = document.createElement('div');
+  fill.className = `fresh-fill ${getFreshnessWidthClass(status.freshnessPct)}`;
+  track.appendChild(fill);
+
+  infoDiv.append(title, meta, track);
+
+  const actions = document.createElement('div');
+  actions.className = 'product-actions';
+
+  // Szybkie zamrożenie 1-klik (+30 dni) dla jeszcze nie zamrożonych
+  if (item.tag !== 'frozen') {
+    const freezeBtn = document.createElement('button');
+    freezeBtn.type = 'button';
+    freezeBtn.className = 'row-icon-btn';
+    freezeBtn.title = `Zamroź ${item.name} (+30 dni)`;
+    freezeBtn.setAttribute('aria-label', `Zamroź ${item.name} na 30 dni`);
+    freezeBtn.textContent = '❄️';
+    freezeBtn.addEventListener('click', () => quickFreezeProduct(item.id));
+    actions.appendChild(freezeBtn);
+  }
+
+  const calBtn = document.createElement('button');
+  calBtn.type = 'button';
+  calBtn.className = 'row-icon-btn';
+  calBtn.title = `Dodaj ${item.name} do kalendarza`;
+  calBtn.setAttribute('aria-label', `Dodaj ${item.name} do kalendarza`);
+  calBtn.appendChild(createSvgIcon('calendar'));
+  calBtn.addEventListener('click', () => openIcsDialog([item]));
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'row-icon-btn';
+  editBtn.title = `Edytuj ${item.name}`;
+  editBtn.setAttribute('aria-label', `Edytuj ${item.name}`);
+  editBtn.appendChild(createSvgIcon('edit'));
+  editBtn.addEventListener('click', () => openEditDialog(item));
+
+  actions.append(calBtn, editBtn);
+  li.append(doneBtn, foodBadge, infoDiv, actions);
+  return li;
+}
+
 /**
- * Renderuje listę produktów, liczniki sygnalizacji oraz przyciski narzędziowe.
+ * Renderuje listę lodówki (z sekcją "Priorytet na dziś" + "Spokojnie w lodówce").
  */
 function renderList() {
   const sorted = getSortedProducts();
@@ -362,14 +638,17 @@ function renderList() {
   let okCount = 0;
   let expiredCount = 0;
 
-  for (const item of sorted) {
+  const enriched = sorted.map((item) => {
     const status = getProductStatus(item.date);
     if (status.level === 'urgent') urgentCount += 1;
     else if (status.level === 'warning') warningCount += 1;
     else okCount += 1;
     if (status.isExpired) expiredCount += 1;
-  }
+    return { item, status };
+  });
 
+  els.tabFridgeCount.textContent = String(sorted.length);
+  els.countAll.textContent = String(sorted.length);
   els.countUrgent.textContent = String(urgentCount);
   els.countWarning.textContent = String(warningCount);
   els.countOk.textContent = String(okCount);
@@ -383,13 +662,18 @@ function renderList() {
   els.btnExportPng.disabled = !hasItems;
   els.btnExportPdf.disabled = !hasItems;
 
-  const visible = query
-    ? sorted.filter((item) => item.name.toLowerCase().includes(query))
-    : sorted;
+  const visible = enriched.filter(({ item, status }) => {
+    if (activeFilter !== 'all' && status.level !== activeFilter) return false;
+    if (query && !item.name.toLowerCase().includes(query)) return false;
+    return true;
+  });
 
+  els.priorityList.replaceChildren();
   els.productList.replaceChildren();
 
   if (sorted.length === 0) {
+    els.prioritySection.hidden = true;
+    els.regularSection.hidden = true;
     els.emptyState.hidden = false;
     els.listSubtitle.textContent = 'Posortowane od najbardziej pilnych';
     return;
@@ -397,123 +681,232 @@ function renderList() {
 
   els.emptyState.hidden = true;
   els.listSubtitle.textContent =
-    query && visible.length !== sorted.length
+    visible.length !== sorted.length
       ? `Widoczne ${visible.length} z ${sorted.length} produktów`
-      : `Łącznie na liście: ${sorted.length}`;
+      : `Łącznie w lodówce: ${sorted.length}`;
 
   if (visible.length === 0) {
+    els.prioritySection.hidden = true;
+    els.regularSection.hidden = false;
+    els.regularBanner.hidden = true;
     const noMatch = document.createElement('li');
-    noMatch.className = 'empty-state';
-    noMatch.textContent = `Brak produktów pasujących do „${els.filterInput.value.trim()}”.`;
+    noMatch.className = 'empty-row';
+    noMatch.textContent = query
+      ? `Brak produktów pasujących do „${els.filterInput.value.trim()}”.`
+      : 'Brak produktów w tym filtrze.';
     els.productList.appendChild(noMatch);
     return;
   }
 
-  const fragment = document.createDocumentFragment();
-  for (const item of visible) {
-    const status = getProductStatus(item.date);
-    const li = document.createElement('li');
-    li.className = `product-card level-${status.level}`;
+  const showSplitSections = activeFilter === 'all' && !query;
+  const urgentRows = showSplitSections ? visible.filter((v) => v.status.level === 'urgent') : [];
+  const regularRows = showSplitSections ? visible.filter((v) => v.status.level !== 'urgent') : visible;
 
-    const infoDiv = document.createElement('div');
-    infoDiv.className = 'product-info';
-
-    const title = document.createElement('h3');
-    title.className = 'product-name';
-    title.textContent = item.name;
-
-    const meta = document.createElement('div');
-    meta.className = 'product-meta';
-
-    const badge = document.createElement('span');
-    badge.className = 'status-badge';
-    badge.textContent = status.label;
-
-    const dateSpan = document.createElement('span');
-    dateSpan.className = 'product-date';
-    dateSpan.textContent = status.displayDate;
-
-    meta.append(badge, dateSpan);
-    infoDiv.append(title, meta);
-
-    const actions = document.createElement('div');
-    actions.className = 'product-actions';
-
-    // Pojedyncze przypomnienie .ics
-    const calBtn = document.createElement('button');
-    calBtn.type = 'button';
-    calBtn.className = 'card-btn';
-    calBtn.title = `Dodaj ${item.name} do kalendarza`;
-    calBtn.setAttribute('aria-label', `Dodaj ${item.name} do kalendarza`);
-    calBtn.textContent = '📅';
-    calBtn.addEventListener('click', () => openIcsDialog([item]));
-
-    // Bezpieczna edycja przez modal
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'card-btn';
-    editBtn.title = `Edytuj ${item.name}`;
-    editBtn.setAttribute('aria-label', `Edytuj ${item.name}`);
-    editBtn.textContent = '✎';
-    editBtn.addEventListener('click', () => openEditDialog(item));
-
-    // Jeden klik ✓ (Zjedzone / Usuń + Undo Toast 5s)
-    const doneBtn = document.createElement('button');
-    doneBtn.type = 'button';
-    doneBtn.className = 'card-btn card-btn-done';
-    doneBtn.title = `Zjedzone / usuń: ${item.name}`;
-    doneBtn.setAttribute('aria-label', `Zjedzone, usuń ${item.name}`);
-    doneBtn.textContent = '✓';
-    doneBtn.addEventListener('click', () => removeSingleProduct(item.id));
-
-    actions.append(calBtn, editBtn, doneBtn);
-    li.append(infoDiv, actions);
-    fragment.appendChild(li);
+  if (urgentRows.length > 0) {
+    els.prioritySection.hidden = false;
+    els.priorityCountLabel.textContent = `${urgentRows.length} pilne`;
+    const fragUrgent = document.createDocumentFragment();
+    for (const { item, status } of urgentRows) {
+      fragUrgent.appendChild(buildProductRow(item, status));
+    }
+    els.priorityList.appendChild(fragUrgent);
+  } else {
+    els.prioritySection.hidden = true;
   }
 
-  els.productList.appendChild(fragment);
+  if (regularRows.length > 0) {
+    els.regularSection.hidden = false;
+    els.regularBanner.hidden = urgentRows.length === 0;
+    const fragReg = document.createDocumentFragment();
+    for (const { item, status } of regularRows) {
+      fragReg.appendChild(buildProductRow(item, status));
+    }
+    els.productList.appendChild(fragReg);
+  } else {
+    els.regularSection.hidden = true;
+  }
 }
 
 /**
- * Usuwa pojedynczy produkt jednym kliknięciem z opcją Cofnij (5s).
+ * Szybkie zamrożenie produktu (+30 dni od dziś lub obecnej daty).
  */
-function removeSingleProduct(id) {
-  const target = products.find((p) => p.id === id);
-  if (!target) return;
-  products = products.filter((p) => p.id !== id);
+function quickFreezeProduct(id) {
+  const prev = products.find((p) => p.id === id);
+  if (!prev) return;
+
+  const today = getLocalToday();
+  const current = parseIsoDate(prev.date) || today;
+  const baseDate = current.getTime() > today.getTime() ? current : today;
+  const nextIso = toIsoDate(addDays(baseDate, 30));
+
+  products = products.map((p) => (p.id === id ? { ...p, date: nextIso, tag: 'frozen' } : p));
   commitProducts();
 
-  lastDeleted = { items: [target] };
-  showToast(`Usunięto: ${target.name}`, () => {
-    if (!lastDeleted) return;
-    products.push(...lastDeleted.items);
-    lastDeleted = null;
-    commitProducts();
+  showToast(`Zamrożono ${prev.name} do ${formatDisplayDate(nextIso)}`, {
+    undoHandler: () => {
+      products = products.map((p) => (p.id === id ? prev : p));
+      commitProducts();
+    },
   });
 }
 
 /**
- * Usuwa wszystkie przeterminowane produkty jednym kliknięciem (z opcją Cofnij 5s).
+ * Usuwa pojedynczy produkt (z naliczeniem statystyki "Uratowano", "+ Na zakupy" i "Cofnij").
  */
+function removeSingleProduct(id) {
+  const target = products.find((p) => p.id === id);
+  if (!target) return;
+
+  const wasExpired = getProductStatus(target.date).isExpired;
+  products = products.filter((p) => p.id !== id);
+  if (!wasExpired) {
+    stats.savedCount += 1;
+  } else {
+    stats.wastedCount += 1;
+  }
+  commitProducts();
+
+  lastDeleted = { items: [target], savedDelta: wasExpired ? 0 : 1, wastedDelta: wasExpired ? 1 : 0 };
+  const msg = wasExpired
+    ? `Usunięto przeterminowane: ${target.name}`
+    : `Zjedzono: ${target.name} (+${ESTIMATED_ITEM_VALUE_PLN} zł)`;
+
+  showToast(msg, {
+    shopName: target.name,
+    undoHandler: () => {
+      if (!lastDeleted) return;
+      products.push(...lastDeleted.items);
+      stats.savedCount = Math.max(0, stats.savedCount - lastDeleted.savedDelta);
+      stats.wastedCount = Math.max(0, stats.wastedCount - lastDeleted.wastedDelta);
+      lastDeleted = null;
+      commitProducts();
+    },
+  });
+}
+
 function clearExpiredProducts() {
   const expired = products.filter((p) => getProductStatus(p.date).isExpired);
   if (expired.length === 0) return;
 
   const expiredIds = new Set(expired.map((p) => p.id));
   products = products.filter((p) => !expiredIds.has(p.id));
+  stats.wastedCount += expired.length;
   commitProducts();
 
-  lastDeleted = { items: expired };
-  showToast(`Usunięto przeterminowane (${expired.length})`, () => {
-    if (!lastDeleted) return;
-    products.push(...lastDeleted.items);
-    lastDeleted = null;
-    commitProducts();
+  lastDeleted = { items: expired, savedDelta: 0, wastedDelta: expired.length };
+  showToast(`Usunięto przeterminowane (${expired.length})`, {
+    undoHandler: () => {
+      if (!lastDeleted) return;
+      products.push(...lastDeleted.items);
+      stats.wastedCount = Math.max(0, stats.wastedCount - lastDeleted.wastedDelta);
+      lastDeleted = null;
+      commitProducts();
+    },
   });
 }
 
 /**
- * Edycja produktu w bezpiecznym modalu.
+ * Mini-lista zakupów ("Na zakupy").
+ */
+function renderShoppingList() {
+  els.tabShoppingCount.textContent = String(shoppingList.length);
+  els.shoppingList.replaceChildren();
+
+  if (shoppingList.length === 0) {
+    els.shoppingEmpty.hidden = false;
+    els.shoppingFooterActions.hidden = true;
+    return;
+  }
+
+  els.shoppingEmpty.hidden = true;
+  const hasBought = shoppingList.some((item) => item.checked);
+  els.shoppingFooterActions.hidden = !hasBought;
+
+  const frag = document.createDocumentFragment();
+  for (const item of shoppingList) {
+    const li = document.createElement('li');
+    li.className = `product-card${item.checked ? ' shopping-item-done' : ''}`;
+
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'check-btn';
+    checkBtn.setAttribute('aria-label', item.checked ? `Odznacz ${item.name}` : `Kupiono ${item.name}`);
+    const ring = document.createElement('span');
+    ring.className = 'check-ring';
+    ring.appendChild(createSvgIcon('check'));
+    checkBtn.appendChild(ring);
+    checkBtn.addEventListener('click', () => {
+      shoppingList = shoppingList.map((s) => (s.id === item.id ? { ...s, checked: !s.checked } : s));
+      saveShoppingList(shoppingList);
+      renderShoppingList();
+    });
+
+    const foodBadge = document.createElement('span');
+    foodBadge.className = 'food-badge';
+    foodBadge.setAttribute('aria-hidden', 'true');
+    foodBadge.textContent = getFoodIcon(item.name);
+
+    const infoDiv = document.createElement('div');
+    infoDiv.className = 'product-info';
+    const title = document.createElement('h3');
+    title.className = 'product-name';
+    title.textContent = item.name;
+    infoDiv.appendChild(title);
+
+    const actions = document.createElement('div');
+    actions.className = 'product-actions';
+
+    const toFridgeBtn = document.createElement('button');
+    toFridgeBtn.type = 'button';
+    toFridgeBtn.className = 'btn btn-secondary btn-sm';
+    toFridgeBtn.title = `Kupione — wrzuć ${item.name} do lodówki (+7 dni)`;
+    toFridgeBtn.textContent = '→ Lodówka';
+    toFridgeBtn.addEventListener('click', () => {
+      if (products.length < MAX_PRODUCTS) {
+        products.push({
+          id: createProductId(),
+          name: item.name,
+          date: toIsoDate(addDays(getLocalToday(), 7)),
+          createdAt: Date.now(),
+        });
+        commitProducts();
+      }
+      shoppingList = shoppingList.filter((s) => s.id !== item.id);
+      saveShoppingList(shoppingList);
+      renderShoppingList();
+      showToast(`Przeniesiono „${item.name}” do lodówki (+7 dni)`);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'row-icon-btn';
+    delBtn.setAttribute('aria-label', `Usuń ${item.name} z zakupów`);
+    delBtn.textContent = '✕';
+    delBtn.addEventListener('click', () => {
+      shoppingList = shoppingList.filter((s) => s.id !== item.id);
+      saveShoppingList(shoppingList);
+      renderShoppingList();
+    });
+
+    actions.append(toFridgeBtn, delBtn);
+    li.append(checkBtn, foodBadge, infoDiv, actions);
+    frag.appendChild(li);
+  }
+  els.shoppingList.appendChild(frag);
+}
+
+function addShoppingItem(rawName) {
+  const name = sanitizeProductName(rawName);
+  if (!name) return;
+  const exists = shoppingList.some((s) => s.name.toLowerCase() === name.toLowerCase());
+  if (exists) return;
+  shoppingList.unshift({ id: createProductId(), name, checked: false });
+  saveShoppingList(shoppingList);
+  renderShoppingList();
+}
+
+/**
+ * Edycja produktu w bezpiecznym modalu + Zamroź / Otwarte.
  */
 function openEditDialog(item) {
   editingProductId = item.id;
@@ -521,6 +914,7 @@ function openEditDialog(item) {
   els.editDateInput.value = item.date;
   els.editError.hidden = true;
   els.editError.textContent = '';
+  els.editDialog.dataset.pendingTag = item.tag || '';
   openDialog(els.editDialog);
   els.editNameInput.focus();
 }
@@ -543,9 +937,13 @@ function handleEditSubmit(event) {
     return;
   }
 
-  products = products.map((item) =>
-    item.id === editingProductId ? { ...item, name: name.slice(0, MAX_NAME_LENGTH), date } : item
-  );
+  const nextTag = els.editDialog.dataset.pendingTag;
+  products = products.map((item) => {
+    if (item.id !== editingProductId) return item;
+    const updated = { id: item.id, name: name.slice(0, MAX_NAME_LENGTH), date, createdAt: item.createdAt };
+    if (nextTag === 'frozen' || nextTag === 'opened') updated.tag = nextTag;
+    return updated;
+  });
   editingProductId = null;
   closeDialog(els.editDialog);
   commitProducts();
@@ -553,7 +951,7 @@ function handleEditSubmit(event) {
 }
 
 /**
- * Eksport .ics z wyborem wyprzedzenia i planami awaryjnymi dla iOS / Android / PC.
+ * Eksport .ics z planami awaryjnymi.
  */
 function openIcsDialog(items) {
   if (!items || items.length === 0) return;
@@ -589,7 +987,6 @@ async function confirmIcsExport() {
   const file =
     typeof File === 'function' ? new File([icsContent], fileName, { type: 'text/calendar;charset=utf-8' }) : null;
 
-  // Plan 1 (najlepszy dla iOS/Android): natywny arkusz Udostępnij z plikiem .ics
   const isTouchLike =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -605,14 +1002,10 @@ async function confirmIcsExport() {
       showToast('Otwarto kalendarz / udostępnianie.');
       return;
     } catch (err) {
-      if (err && err.name === 'AbortError') {
-        return; // Użytkownik anulował arkusz
-      }
-      // W innym przypadku spadamy do Planu 2 (Blob download)
+      if (err && err.name === 'AbortError') return;
     }
   }
 
-  // Plan 2: Pobieranie pliku Blob + przygotowany Plan 3 (link awaryjny w modalu)
   const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
   fallbackIcsBlobUrl = URL.createObjectURL(blob);
   els.icsFallbackLink.href = fallbackIcsBlobUrl;
@@ -630,9 +1023,6 @@ async function confirmIcsExport() {
   showToast('Wygenerowano plik kalendarza (.ics).');
 }
 
-/**
- * Udostępnianie listy linkiem #lista=... (z fallbackiem schowka i modala).
- */
 async function handleShareLink() {
   const sorted = getSortedProducts();
   const encoded = encodeShareHash(sorted);
@@ -660,7 +1050,6 @@ async function handleShareLink() {
     }
   }
 
-  // Plan 2: schowek Clipboard API
   let copied = false;
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     try {
@@ -680,7 +1069,6 @@ async function handleShareLink() {
     return;
   }
 
-  // Plan 3 (awaryjny): modal z polem tekstowym do skopiowania
   openInfoDialog(
     'Wyślij listę domownikom',
     'Skopiuj poniższy link i wyślij go przez Messenger, WhatsApp lub SMS:',
@@ -688,9 +1076,6 @@ async function handleShareLink() {
   );
 }
 
-/**
- * Eksport listy jako PNG (Canvas -> navigator.share / download / modal fallback).
- */
 async function handleExportPng() {
   const sorted = getSortedProducts();
   if (sorted.length === 0) return;
@@ -717,7 +1102,6 @@ async function handleExportPng() {
       }
     }
 
-    // Plan 2: pobranie PNG + podgląd awaryjny gdyby WebView zablokowało download
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -729,7 +1113,6 @@ async function handleExportPng() {
 
     showToast('Pobrano grafikę PNG.');
 
-    // Jeśli iOS standalone w starszej wersji nie obsługuje <a download>, pokaż podgląd obrazka
     const isStandaloneIos =
       window.navigator.standalone === true ||
       (/iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream);
@@ -747,23 +1130,16 @@ async function handleExportPng() {
   }
 }
 
-/**
- * Eksport do PDF przez @media print.
- */
 function handleExportPdf() {
   if (products.length === 0) return;
   els.printDate.textContent = `Wygenerowano: ${formatPolishTodayLong()}`;
   window.print();
 }
 
-/**
- * Obsługuje link przychodzący #lista=... bez cichego nadpisywania danych odbiorcy.
- */
 function checkIncomingShareHash() {
   if (!window.location.hash || !window.location.hash.startsWith(HASH_PREFIX)) return;
 
   const decoded = decodeShareHash(window.location.hash);
-  // Natychmiast czyścimy hash, żeby F5 nie powtarzało importu
   if (window.history && typeof window.history.replaceState === 'function') {
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
   }
@@ -797,9 +1173,6 @@ function checkIncomingShareHash() {
   openDialog(els.importDialog);
 }
 
-/**
- * Pokazuje uniwersalny modal informacyjny / awaryjny.
- */
 function openInfoDialog(title, body, options = {}) {
   els.infoDialogTitle.textContent = title;
   els.infoDialogBody.textContent = body;
@@ -825,23 +1198,16 @@ function openInfoDialog(title, body, options = {}) {
   openDialog(els.infoDialog);
 }
 
-/**
- * Zarządzanie motywem (Auto -> Jasny -> Ciemny).
- */
 function applyTheme(theme) {
   if (theme === 'light' || theme === 'dark') {
     document.documentElement.setAttribute('data-theme', theme);
+    if (els.themeMeta) els.themeMeta.setAttribute('content', theme);
   } else {
     document.documentElement.removeAttribute('data-theme');
+    if (els.themeMeta) els.themeMeta.setAttribute('content', 'light dark');
   }
-  const map = {
-    auto: { icon: '◐', label: 'Auto' },
-    light: { icon: '☀', label: 'Jasny' },
-    dark: { icon: '☾', label: 'Ciemny' },
-  };
-  const cfg = map[theme] || map.auto;
-  els.themeIcon.textContent = cfg.icon;
-  els.themeLabel.textContent = cfg.label;
+  const labels = { auto: 'Auto', light: 'Jasny', dark: 'Ciemny' };
+  els.themeLabel.textContent = labels[theme] || 'Auto';
 }
 
 function cycleTheme() {
@@ -851,9 +1217,6 @@ function cycleTheme() {
   applyTheme(next);
 }
 
-/**
- * Baner instalacji PWA (Android beforeinstallprompt + iOS Safari podpowiedź).
- */
 function initInstallBanner() {
   if (prefs.installBannerDismissed) return;
   const isStandalone =
@@ -864,7 +1227,7 @@ function initInstallBanner() {
   const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
   if (isIos) {
     els.installText.textContent =
-      'Dodaj do ekranu głównego: Udostępnij ⬆ → Do ekranu początkowego (dane zostaną na stałe).';
+      'Dodaj do ekranu głównego: Udostępnij → Do ekranu początkowego (dane zostaną na stałe).';
     els.installActionBtn.hidden = true;
     els.installBanner.hidden = false;
   }
@@ -885,28 +1248,24 @@ function initInstallBanner() {
   });
 }
 
-/**
- * Rejestracja Service Workera.
- */
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {
-        // Błąd rejestracji SW nie może blokować aplikacji
-      });
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
     });
   }
 }
 
-/**
- * Inicjalizacja aplikacji i podpięcie zdarzeń.
- */
 function init() {
   products = loadProducts();
+  shoppingList = loadShoppingList();
   applyTheme(prefs.theme);
   updateStatusBanner();
+  renderStats();
   renderList();
+  renderShoppingList();
   initInstallBanner();
+  setupDialogLightDismiss();
   registerServiceWorker();
   checkIncomingShareHash();
 
@@ -934,17 +1293,38 @@ function init() {
     }
   });
 
+  els.tabFridge.addEventListener('click', () => setActiveMode('fridge'));
+  els.tabShopping.addEventListener('click', () => setActiveMode('shopping'));
+
+  els.filterPills.forEach((pill) => {
+    pill.addEventListener('click', () => setActiveFilter(pill.dataset.filter));
+  });
+
   els.filterInput.addEventListener('input', renderList);
   els.btnClearExpired.addEventListener('click', clearExpiredProducts);
   els.btnDemoItems.addEventListener('click', () => {
     const today = getLocalToday();
     products = [
-      { id: createProductId(), name: 'Szynka konserwowa', date: toIsoDate(addDays(today, 1)), createdAt: Date.now() },
-      { id: createProductId(), name: 'Mleko 3,2%', date: toIsoDate(addDays(today, 3)), createdAt: Date.now() },
+      { id: createProductId(), name: 'Szynka konserwowa', date: toIsoDate(addDays(today, 0)), createdAt: Date.now() },
+      { id: createProductId(), name: 'Mleko 3,2%', date: toIsoDate(addDays(today, 2)), createdAt: Date.now() },
       { id: createProductId(), name: 'Jogurt grecki', date: toIsoDate(addDays(today, 7)), createdAt: Date.now() },
     ];
     commitProducts();
     showToast('Dodano 3 przykładowe produkty.');
+  });
+
+  // Zakupy
+  els.shoppingForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = els.shoppingInput.value.trim();
+    if (!val) return;
+    addShoppingItem(val);
+    els.shoppingInput.value = '';
+  });
+  els.btnClearBought.addEventListener('click', () => {
+    shoppingList = shoppingList.filter((s) => !s.checked);
+    saveShoppingList(shoppingList);
+    renderShoppingList();
   });
 
   els.btnExportIcs.addEventListener('click', () => openIcsDialog(getSortedProducts()));
@@ -974,9 +1354,19 @@ function init() {
     prefs = savePrefs({ installBannerDismissed: true });
   });
 
-  // Edycja
   els.editForm.addEventListener('submit', handleEditSubmit);
   els.editCancelBtn.addEventListener('click', () => closeDialog(els.editDialog));
+  els.editFreezeBtn.addEventListener('click', () => {
+    const today = getLocalToday();
+    const cur = parseIsoDate(els.editDateInput.value) || today;
+    const base = cur.getTime() > today.getTime() ? cur : today;
+    els.editDateInput.value = toIsoDate(addDays(base, 30));
+    els.editDialog.dataset.pendingTag = 'frozen';
+  });
+  els.editOpenBtn.addEventListener('click', () => {
+    els.editDateInput.value = toIsoDate(addDays(getLocalToday(), 3));
+    els.editDialog.dataset.pendingTag = 'opened';
+  });
   els.editQuickBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const offset = Number(btn.dataset.editOffset);
@@ -985,7 +1375,6 @@ function init() {
     });
   });
 
-  // Import z linku
   els.importMergeBtn.addEventListener('click', () => {
     const space = Math.max(0, MAX_PRODUCTS - products.length);
     const added = pendingImportItems.slice(0, space);
@@ -1009,7 +1398,6 @@ function init() {
     closeDialog(els.importDialog);
   });
 
-  // Info / Partner / Schowek fallback
   els.btnPartnerInfo.addEventListener('click', () => {
     openInfoDialog(
       'Współpraca / Partner',
