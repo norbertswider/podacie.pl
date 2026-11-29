@@ -60,7 +60,7 @@
         <span class="brand-wordmark"><span class="brand-po">po</span><span class="brand-dacie">dacie.pl</span></span>
       </a>
       <div class="header-actions">
-        <span id="saved-header-pill" class="saved-badge" title="Szacowana oszczędność (~12 zł / uratowany produkt)">
+        <span id="saved-header-pill" class="saved-badge" title="Liczba produktów uratowanych przed wyrzuceniem">
           <span aria-hidden="true">🎉</span>
           <span id="saved-header-text">Uratowano: 0</span>
         </span>
@@ -104,8 +104,8 @@
       </div>
       <div class="hero-stats-grid">
         <div class="hero-stat-box hero-stat-saved">
-          <span class="hero-stat-val" id="hero-saved-pln">0 zł</span>
-          <span class="hero-stat-lbl">Zaoszczędzone</span>
+          <span class="hero-stat-val" id="hero-next-level">5</span>
+          <span class="hero-stat-lbl" id="hero-next-level-label">Do kolejnego poziomu</span>
         </div>
         <div class="hero-stat-box hero-stat-urgent">
           <span class="hero-stat-val" id="hero-urgent-count">0</span>
@@ -179,13 +179,13 @@
         </form>
       </section>
 
-      <!-- Karta oszczędności z paskiem postępu poziomu kuchni -->
-      <section class="surface-card kitchen-score-card" aria-label="Postęp oszczędzania">
+      <!-- Karta postępu poziomu kuchni -->
+      <section class="surface-card kitchen-score-card" aria-label="Postęp poziomu kuchni">
         <div class="score-row">
           <div class="score-icon" aria-hidden="true">🏆</div>
           <div class="score-text">
             <strong id="score-headline">0 uratowanych produktów</strong>
-            <span id="score-subline">Uratuj jeszcze 5 produktów do kolejnej rangi!</span>
+            <span id="score-subline">Jeszcze 5 produktów do poziomu: Szef Kuchni</span>
           </div>
         </div>
         <div class="level-track" aria-hidden="true">
@@ -482,7 +482,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js?v=6"></script>
+  <script type="module" src="/js/app.js?v=7"></script>
   <!-- Cloudflare Web Analytics --><script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "209c3c25d3b94ba386d7ab4ffce0e300"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
