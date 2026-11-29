@@ -1,4 +1,4 @@
-const CACHE_NAME = 'podacie-v6';
+const CACHE_NAME = 'podacie-v7';
 
 const APP_SHELL = [
   '/',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   '/js/app.js?v=6',
   '/js/normalizer.js',
   '/js/parser.js',
+  '/js/products-db.js',
   '/js/storage.js',
   '/js/ics.js',
   '/js/share.js',
