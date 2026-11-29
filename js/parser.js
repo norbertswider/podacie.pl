@@ -1,7 +1,8 @@
 /**
  * @file parser.js
  * W 100% deterministyczny polski parser dat ważności produktów (zero API / zero AI).
- * Zoptymalizowany pod dyktowanie głosowe bez interpunkcji, potoczne zwroty kuchenne,
+ * Zoptymalizowany pod dyktowanie głosowe bez interpunkcji, słowne daty polskie (1–31),
+ * potoczne zwroty kuchenne, współdzielony kontekst miesiąca ("i to wszystko w grudniu"),
  * czyszczenie słów-wypełniaczy, normalizację nazw (js/normalizer.js) oraz dopasowanie ikonek jedzenia.
  */
 
@@ -24,6 +25,13 @@ const MONTH_MAP = new Map([
   ['gru', 12], ['grudzien', 12], ['grudnia', 12], ['grudniu', 12],
 ]);
 
+// Miesiące w miejscowniku dla wspólnego kontekstu ("i to wszystko jest w grudniu")
+const LOCATIVE_MONTH_MAP = new Map([
+  ['styczniu', 1], ['lutym', 2], ['marcu', 3], ['kwietniu', 4],
+  ['maju', 5], ['czerwcu', 6], ['lipcu', 7], ['sierpniu', 8],
+  ['wrzesniu', 9], ['pazdzierniku', 10], ['listopadzie', 11], ['grudniu', 12],
+]);
+
 const WEEKDAY_MAP = new Map([
   ['poniedzialek', 1], ['poniedzialku', 1], ['pon', 1],
   ['wtorek', 2], ['wtorku', 2], ['wt', 2],
@@ -35,7 +43,7 @@ const WEEKDAY_MAP = new Map([
 ]);
 
 const NUMBER_WORDS = new Map([
-  ['jeden', 1], ['jedna', 1], ['jedno', 1],
+  ['jeden', 1], ['jedna', 1], ['jedno', 1], ['jednego', 1],
   ['dwa', 2], ['dwie', 2], ['dwoch', 2],
   ['trzy', 3], ['trzech', 3],
   ['cztery', 4], ['czterech', 4],
@@ -45,11 +53,115 @@ const NUMBER_WORDS = new Map([
   ['osiem', 8], ['osmiu', 8],
   ['dziewiec', 9], ['dziewieciu', 9],
   ['dziesiec', 10], ['dziesieciu', 10],
-  ['jedenascie', 11], ['dwanascie', 12], ['trzynascie', 13],
-  ['czternascie', 14], ['pietnascie', 15], ['szesnascie', 16],
-  ['siedemnascie', 17], ['osiemnascie', 18], ['dziewietnascie', 19],
-  ['dwadziescia', 20], ['trzydziesci', 30],
+  ['jedenascie', 11], ['jedenastu', 11],
+  ['dwanascie', 12], ['dwunastu', 12],
+  ['trzynascie', 13], ['trzynastu', 13],
+  ['czternascie', 14], ['czternastu', 14],
+  ['pietnascie', 15], ['pietnastu', 15],
+  ['szesnascie', 16], ['szesnastu', 16],
+  ['siedemnascie', 17], ['siedemnastu', 17],
+  ['osiemnascie', 18], ['osiemnastu', 18],
+  ['dziewietnascie', 19], ['dziewietnastu', 19],
+  ['dwadziescia', 20], ['dwudziestu', 20],
+  ['trzydziesci', 30], ['trzydziestu', 30],
 ]);
+
+// Polskie liczebniki porządkowe i główne dla dni miesiąca (1–31, w wersji złożonej ASCII z foldPolish)
+const SPOKEN_DAY_UNITS = [
+  { val: 1, forms: ['pierwszego', 'pierwszy', 'pierwsza', 'pierwszej', 'jeden', 'jednego'] },
+  { val: 2, forms: ['drugiego', 'drugi', 'druga', 'drugiej', 'dwa', 'dwoch'] },
+  { val: 3, forms: ['trzeciego', 'trzeci', 'trzecia', 'trzeciej', 'trzy', 'trzech'] },
+  { val: 4, forms: ['czwartego', 'czwarty', 'czwarta', 'czwartej', 'cztery', 'czterech'] },
+  { val: 5, forms: ['piatego', 'piaty', 'piata', 'piatej', 'piec', 'pieciu'] },
+  { val: 6, forms: ['szostego', 'szosty', 'szosta', 'szostej', 'szesc', 'szesciu'] },
+  { val: 7, forms: ['siodmego', 'siodmy', 'siodma', 'siodmej', 'siedem', 'siedmiu'] },
+  { val: 8, forms: ['osmego', 'osmy', 'osma', 'osmej', 'osiem', 'osmiu'] },
+  { val: 9, forms: ['dziewiatego', 'dziewiaty', 'dziewiata', 'dziewiatej', 'dziewiec', 'dziewieciu'] },
+];
+
+const SPOKEN_DAY_TEENS_TENS = [
+  { val: 10, forms: ['dziesiatego', 'dziesiaty', 'dziesiata', 'dziesiatej', 'dziesiec', 'dziesieciu'] },
+  { val: 11, forms: ['jedenastego', 'jedenasty', 'jedenasta', 'jedenastej', 'jedenascie', 'jedenastu'] },
+  { val: 12, forms: ['dwunastego', 'dwunasty', 'dwunasta', 'dwunastej', 'dwanascie', 'dwunastu'] },
+  { val: 13, forms: ['trzynastego', 'trzynasty', 'trzynasta', 'trzynastej', 'trzynascie', 'trzynastu'] },
+  { val: 14, forms: ['czternastego', 'czternasty', 'czternasta', 'czternastej', 'czternascie', 'czternastu'] },
+  { val: 15, forms: ['pietnastego', 'pietnasty', 'pietnasta', 'pietnastej', 'pietnascie', 'pietnastu'] },
+  { val: 16, forms: ['szesnastego', 'szesnasty', 'szesnasta', 'szesnastej', 'szesnascie', 'szesnastu'] },
+  { val: 17, forms: ['siedemnastego', 'siedemnasty', 'siedemnasta', 'siedemnastej', 'siedemnascie', 'siedemnastu'] },
+  { val: 18, forms: ['osiemnastego', 'osiemnasty', 'osiemnasta', 'osiemnastej', 'osiemnascie', 'osiemnastu'] },
+  { val: 19, forms: ['dziewietnastego', 'dziewietnasty', 'dziewietnasta', 'dziewietnastej', 'dziewietnascie', 'dziewietnastu'] },
+  { val: 20, forms: ['dwudziestego', 'dwudziesty', 'dwudziesta', 'dwudziestej', 'dwadziescia', 'dwudziestu'] },
+  { val: 30, forms: ['trzydziestego', 'trzydziesty', 'trzydziesta', 'trzydziestej', 'trzydziesci', 'trzydziestu'] },
+];
+
+const TWENTY_PREFIX = '(?:dwudziestego|dwudziesty|dwudziesta|dwudziestej|dwadziescia|dwudziestu)';
+const THIRTY_PREFIX = '(?:trzydziestego|trzydziesty|trzydziesta|trzydziestej|trzydziesci|trzydziestu)';
+
+// Mapa pojedynczego słowa/frazy porządkowej na numer dnia (1–31)
+const SPOKEN_DAY_LOOKUP = new Map();
+const SPOKEN_DAY_PATTERNS = [];
+
+// 21–29 i 31 MUSZĄ być przed pojedynczymi 1–20 i 30
+for (const u of SPOKEN_DAY_UNITS) {
+  const unitAlt = u.forms.join('|');
+  SPOKEN_DAY_PATTERNS.push(`${TWENTY_PREFIX}\\s+(?:${unitAlt})`);
+  for (const p of ['dwudziestego', 'dwudziesty', 'dwudziesta', 'dwudziestej', 'dwadziescia', 'dwudziestu']) {
+    for (const f of u.forms) {
+      SPOKEN_DAY_LOOKUP.set(`${p} ${f}`, 20 + u.val);
+    }
+  }
+}
+{
+  const oneAlt = SPOKEN_DAY_UNITS[0].forms.join('|');
+  SPOKEN_DAY_PATTERNS.push(`${THIRTY_PREFIX}\\s+(?:${oneAlt})`);
+  for (const p of ['trzydziestego', 'trzydziesty', 'trzydziesta', 'trzydziestej', 'trzydziesci', 'trzydziestu']) {
+    for (const f of SPOKEN_DAY_UNITS[0].forms) {
+      SPOKEN_DAY_LOOKUP.set(`${p} ${f}`, 31);
+    }
+  }
+}
+for (const item of [...SPOKEN_DAY_TEENS_TENS, ...SPOKEN_DAY_UNITS]) {
+  SPOKEN_DAY_PATTERNS.push(...item.forms);
+  for (const f of item.forms) {
+    SPOKEN_DAY_LOOKUP.set(f, item.val);
+  }
+}
+
+const SPOKEN_DAY_ALT = SPOKEN_DAY_PATTERNS.join('|');
+
+// Porządkowe (dopełniacz) dla dopasowań typu "dwunastego dwunastego" lub samodzielnego "do dwunastego"
+const ORDINAL_DAY_ONLY_MAP = new Map([
+  ['pierwszego', 1], ['drugiego', 2], ['trzeciego', 3], ['czwartego', 4], ['piatego', 5],
+  ['szostego', 6], ['siodmego', 7], ['osmego', 8], ['dziewiatego', 9], ['dziesiatego', 10],
+  ['jedenastego', 11], ['dwunastego', 12], ['trzynastego', 13], ['czternastego', 14], ['pietnastego', 15],
+  ['szesnastego', 16], ['siedemnastego', 17], ['osiemnastego', 18], ['dziewietnastego', 19],
+  ['dwudziestego', 20], ['trzydziestego', 30],
+]);
+const ORDINAL_MONTH_GENITIVE_MAP = new Map([
+  ['pierwszego', 1], ['drugiego', 2], ['trzeciego', 3], ['czwartego', 4], ['piatego', 5],
+  ['szostego', 6], ['siodmego', 7], ['osmego', 8], ['dziewiatego', 9], ['dziesiatego', 10],
+  ['jedenastego', 11], ['dwunastego', 12],
+]);
+const ORDINAL_MONTH_GENITIVE_ALT = Array.from(ORDINAL_MONTH_GENITIVE_MAP.keys()).join('|');
+
+// Wzorzec wyłącznie form porządkowych (1–31) do bezpiecznego dopasowania bez miesiąca ("do dwunastego", "na ósmego")
+const ORDINAL_BASE_KEYS = Array.from(ORDINAL_DAY_ONLY_MAP.keys());
+const ORDINAL_DAY_PATTERNS = [];
+for (const u of SPOKEN_DAY_UNITS) {
+  ORDINAL_DAY_PATTERNS.push(`dwudziestego\\s+${u.forms[0]}`);
+  ORDINAL_DAY_ONLY_MAP.set(`dwudziestego ${u.forms[0]}`, 20 + u.val);
+}
+ORDINAL_DAY_PATTERNS.push(`trzydziestego\\s+${SPOKEN_DAY_UNITS[0].forms[0]}`);
+ORDINAL_DAY_ONLY_MAP.set(`trzydziestego ${SPOKEN_DAY_UNITS[0].forms[0]}`, 31);
+for (const key of ORDINAL_BASE_KEYS) {
+  ORDINAL_DAY_PATTERNS.push(key);
+}
+const ORDINAL_DAY_ALT = ORDINAL_DAY_PATTERNS.join('|');
+
+function parseSpokenDay(rawFolded) {
+  const normalized = rawFolded.trim().replace(/\s+/g, ' ');
+  return SPOKEN_DAY_LOOKUP.get(normalized) ?? null;
+}
 
 const POLISH_MONTH_SHORT = [
   'sty', 'lut', 'mar', 'kwi', 'maj', 'cze',
@@ -60,68 +172,114 @@ const LEADING_FILLERS = [
   'najlepiej spozyc przed', 'najlepiej spozyc do', 'termin przydatnosci do',
   'termin waznosci do', 'data waznosci do', 'dodaj jeszcze', 'dodaj prosze',
   'prosze dodac', 'dopisz jeszcze', 'wpisz jeszcze', 'chce dodac', 'zapisz jeszcze',
-  'i jeszcze mam', 'jeszcze mam', 'i mam jeszcze', 'mam jeszcze', 'a takze mam',
-  'do tego mam', 'poza tym mam', 'oprocz tego mam', 'kupilem jeszcze', 'kupilam jeszcze',
-  'do tego jeszcze', 'wazne jest do', 'wazna jest do', 'wazny jest do',
+  'a oprocz tego mam jeszcze', 'oprocz tego mam jeszcze', 'a poza tym mam jeszcze',
+  'poza tym mam jeszcze', 'a do tego mam jeszcze', 'do tego mam jeszcze',
+  'a oprocz tego mam', 'i oprocz tego mam', 'oprocz tego mam',
+  'a poza tym mam', 'i poza tym mam', 'poza tym mam',
+  'a do tego mam', 'i do tego mam', 'do tego mam',
+  'a oprocz tego jeszcze', 'oprocz tego jeszcze', 'a poza tym jeszcze', 'poza tym jeszcze',
+  'a oprocz tego', 'i oprocz tego', 'oprocz tego',
+  'a poza tym', 'i poza tym', 'poza tym',
+  'a do tego', 'i do tego', 'do tego jeszcze', 'do tego',
+  'a takze mam', 'a takze', 'a jeszcze mam', 'i jeszcze mam', 'no i jeszcze mam',
+  'no i jeszcze', 'jeszcze mam', 'i mam jeszcze', 'mam jeszcze', 'mamy jeszcze',
+  'mam tez', 'mamy tez', 'tez mam', 'kupilem jeszcze', 'kupilam jeszcze',
+  'kupilem tez', 'kupilam tez', 'wzialem jeszcze', 'wzielam jeszcze',
+  'w lodowce mam', 'w lodowce jest', 'w lodowce sa', 'w lodowce jeszcze',
+  'z zakupow mam', 'z zakupow', 'ze sklepu', 'do zjedzenia', 'do zuzycia',
+  'wazne jest do', 'wazna jest do', 'wazny jest do',
   'przydatne do', 'przydatna do', 'przydatny do', 'waznego do', 'waznej do',
-  'do tego', 'poza tym', 'a takze', 'oprocz tego', 'dodatkowo', 'jeszcze',
+  'dodatkowo mam', 'dodatkowo', 'ponadto', 'jeszcze tylko', 'jeszcze',
   'kupilem', 'kupilam', 'wzialem', 'wzielam', 'mam', 'mamy',
-  'jest', 'sa', 'zostalo', 'zostala', 'zostal', 'zostaly',
+  'jest jeszcze', 'jest', 'sa', 'zostal mi', 'zostala mi', 'zostalo mi', 'zostaly mi',
+  'zostalo', 'zostala', 'zostal', 'zostaly',
   'dodaj', 'dopisz', 'wpisz', 'zapisz', 'wrzuc', 'dorzuc', 'wstaw',
   'wazne do', 'wazna do', 'wazny do', 'termin do', 'spozyc do', 'zuzyc do',
   'kolejny', 'kolejna', 'kolejne', 'nastepny', 'nastepna', 'nastepne',
   'to wszystko', 'to tyle', 'i tyle', 'dziekuje', 'dzieki',
   'wazne', 'wazna', 'wazny', 'termin', 'oraz', 'plus', 'tez', 'takze', 'rowniez', 'potem',
-  'no i', 'no', 'to', 'do', 'na', 'i', 'a',
+  'a jeszcze', 'i jeszcze', 'no i', 'a no i', 'a i', 'no', 'to', 'do', 'na', 'i', 'a',
 ].sort((a, b) => b.length - a.length);
 
 const TRAILING_FILLERS = [
-  'najlepiej spozyc przed', 'termin waznosci do', 'data waznosci do',
+  'najlepiej spozyc przed', 'najlepiej spozyc do', 'termin waznosci do', 'data waznosci do',
+  'termin przydatnosci do', 'jest wazne do', 'jest wazna do', 'jest wazny do',
   'wazne jest do', 'wazna jest do', 'wazny jest do',
+  'bedzie dobre do', 'bedzie dobra do', 'bedzie dobry do',
+  'ma waznosc do', 'ma termin do', 'ma date do',
   'waznego do', 'waznej do', 'wazne do', 'wazna do', 'wazny do',
   'przydatne do', 'przydatna do', 'przydatny do', 'spozyc do', 'zuzyc do',
-  'termin do', 'do tego', 'ktory jest', 'ktora jest', 'ktore jest',
+  'konczy sie do', 'koncza sie do', 'skonczy sie do',
+  'konczy sie', 'koncza sie', 'skonczy sie', 'wytrzyma do', 'wytrzyma',
+  'termin do', 'do dnia', 'do tego', 'mam do', 'mamy do', 'mam na', 'mamy na',
+  'ktory jest', 'ktora jest', 'ktore jest', 'ktory ma', 'ktora ma', 'ktore ma',
   'co jest', 'co ma', 'ma termin', 'ma date', 'z terminem', 'z data',
-  'wazne', 'wazna', 'wazny', 'termin', 'jeszcze', 'oraz', 'plus', 'tez', 'takze', 'do', 'na', 'i', 'a',
+  'wazne', 'wazna', 'wazny', 'termin', 'jeszcze', 'oraz', 'plus', 'tez', 'takze',
+  'mam', 'mamy', 'jest', 'sa', 'bedzie', 'ma', 'maja', 'do', 'na', 'i', 'a',
 ].sort((a, b) => b.length - a.length);
 
-const DISCOURSE_SPLIT_RX = /\s+(?=(?:i\s+(?:jeszcze\s+)?(?:mam|mamy|jest|sa|dodaj|wrzuc|kupil(?:em|am))|a\s+(?:takze|oprocz\s+tego|do\s+tego)\s+(?:mam|mamy|jest|sa)|dodatkowo\s+(?:mam|mamy|jest|sa)|poza\s+tym\s+(?:mam|mamy|jest|sa))\b)/g;
+const DISCOURSE_SPLIT_RX = /\s+(?=(?:(?:i|a)\s+(?:jeszcze\s+)?(?:mam|mamy|jest|sa|dodaj|wrzuc|kupil(?:em|am))|(?:a\s+|i\s+)?(?:takze|oprocz\s+tego|poza\s+tym|do\s+tego)\s+(?:mam|mamy|jest|sa)|dodatkowo\s+(?:mam|mamy|jest|sa))\b)/g;
 
 const FOOD_CATEGORIES = [
   {
     icon: '🍞',
     category: 'bakery',
-    keywords: ['chleb', 'bulk', 'bagietk', 'tost', 'pieczyw', 'rogal', 'tortilla', 'ciasto', 'ciastk', 'drozdzowk', 'sernik', 'piernik', 'chalk', 'babeczk', 'czekolad'],
+    keywords: [
+      'chleb', 'bulk', 'bagietk', 'tost', 'pieczyw', 'rogal', 'tortill', 'pita', 'kajzerk', 'grahamk',
+      'ciasto', 'ciastk', 'drozdz', 'sernik', 'piernik', 'chalk', 'babeczk', 'czekolad', 'paczek', 'paczk', 'zakwas',
+    ],
   },
   {
     icon: '🥛',
     category: 'dairy',
-    keywords: ['mleko', 'mleczk', 'kefir', 'maslank', 'smietan', 'jogurt', 'twarog', 'twaroz', 'serek', 'skyr', 'ricotta'],
+    keywords: ['mleko', 'mleczk', 'kefir', 'maslank', 'smietan', 'jogurt', 'twarog', 'twaroz', 'serek', 'skyr', 'ricott', 'mascarpon'],
   },
   {
     icon: '🧀',
     category: 'cheese',
-    keywords: ['ser', 'mozzarella', 'parmezan', 'cheddar', 'feta', 'gouda', 'camembert', 'maslo', 'margaryn'],
+    keywords: ['ser', 'mozzarell', 'parmezan', 'cheddar', 'feta', 'goud', 'camembert', 'maslo', 'margaryn', 'burrat', 'halloum', 'oscyp'],
   },
   { icon: '🥚', category: 'egg', keywords: ['jajk', 'jaja', 'jajo'] },
   {
     icon: '🥩',
     category: 'meat',
-    keywords: ['szynk', 'mieso', 'kurczak', 'indyk', 'wolowin', 'wieprzow', 'kielbas', 'parowk', 'kabanos', 'boczek', 'salami', 'pasztet', 'schab', 'poledwic', 'mielone', 'wedlin'],
+    keywords: [
+      'szynk', 'mieso', 'kurczak', 'indyk', 'wolowin', 'wieprzow', 'kielbas', 'parowk', 'kabanos',
+      'boczek', 'salami', 'pasztet', 'schab', 'poledwic', 'mielone', 'wedlin', 'karkowk', 'lopatk',
+      'zeberk', 'watrobk', 'golonk', 'udk', 'skrzydelk', 'filet', 'krakowsk', 'podwawelsk', 'slask', 'kaszank', 'drob',
+    ],
   },
   { icon: '🐟', category: 'fish', keywords: ['ryb', 'losos', 'sledz', 'tunczyk', 'dorsz', 'makrel', 'pstrag', 'krewet'] },
   {
     icon: '🥬',
     category: 'veg',
-    keywords: ['salat', 'szpinak', 'rukola', 'kapust', 'ogorek', 'ogork', 'pomidor', 'papryk', 'marchew', 'brokul', 'cukini', 'pieczark', 'grzyb', 'cebul', 'warzyw', 'awokado', 'rzodkiew', 'ziemniak', 'czosn', 'koper', 'szczypior', 'kalafior', 'fasolk'],
+    keywords: [
+      'salat', 'szpinak', 'rukol', 'roszponk', 'jarmuz', 'kapust', 'ogorek', 'ogork', 'korniszon',
+      'pomidor', 'passat', 'przecier', 'koncentrat', 'papryk', 'marchew', 'brokul', 'cukini',
+      'pieczark', 'grzyb', 'cebul', 'warzyw', 'wloszczyzn', 'awokad', 'rzodkiew', 'ziemniak', 'batat',
+      'czosn', 'koper', 'szczypior', 'kalafior', 'fasol', 'groszek', 'kukurydz', 'burak', 'baklazan',
+      'dyni', 'seler', 'pietruszk', 'oliwk', 'szparag', 'ciecierzyc', 'soczewic', 'imbir', 'bazyli', 'kolendr',
+    ],
   },
   {
     icon: '🍎',
     category: 'fruit',
-    keywords: ['jablk', 'banan', 'truskawk', 'malin', 'borowk', 'jagod', 'pomarancz', 'cytryn', 'winogron', 'gruszk', 'sliwk', 'owoc'],
+    keywords: [
+      'jablk', 'banan', 'truskawk', 'malin', 'borowk', 'jagod', 'jezyn', 'pomarancz', 'mandarynk',
+      'grejpfrut', 'cytryn', 'limonk', 'winogron', 'gruszk', 'sliwk', 'brzoskwini', 'nektarynk',
+      'morel', 'wisni', 'czeresni', 'ananas', 'mango', 'kiwi', 'arbuz', 'melon', 'owoc',
+    ],
   },
-  { icon: '🧃', category: 'drink', keywords: ['sok', 'woda', 'napoj', 'lemoniad', 'koktajl', 'smoothie', 'kompot', 'piwo', 'wino'] },
-  { icon: '🍲', category: 'meal', keywords: ['zup', 'rosol', 'barszcz', 'pierog', 'nalesnik', 'kotlet', 'hummus', 'sos', 'majonez', 'ketchup', 'musztard', 'tofu'] },
+  { icon: '🧃', category: 'drink', keywords: ['sok', 'woda', 'napoj', 'lemoniad', 'koktajl', 'smoothie', 'kompot', 'piwo', 'wino', 'cola', 'herbat', 'kaw'] },
+  {
+    icon: '🍲',
+    category: 'meal',
+    keywords: [
+      'zup', 'rosol', 'barszcz', 'zurek', 'bigos', 'leczo', 'gulasz', 'golabk', 'pierog', 'pyz', 'klusk',
+      'kopytk', 'nalesnik', 'kotlet', 'pizz', 'zapiekank', 'hummus', 'pesto', 'sos', 'majonez', 'ketchup',
+      'musztard', 'chrzan', 'cwikl', 'tofu', 'lody',
+    ],
+  },
 ];
 
 const EXCLUDED_CATEGORY_TOKENS = ['szynkowar', 'chlebownik', 'maselniczk', 'mlecznik'];
@@ -274,6 +432,32 @@ function resolveYearlessDate(month, day, today) {
   return { date: candidate };
 }
 
+/**
+ * Wyznacza najbliższą przyszłą (lub dzisiejszą) datę dla samego numeru dnia miesiąca (np. "do 12" / "do dwunastego").
+ * @param {number} day
+ * @param {Date} today
+ */
+function resolveNextDayOfMonth(day, today) {
+  if (!Number.isInteger(day) || day < 1 || day > 31) {
+    return { date: null, error: `Nieprawidłowy dzień miesiąca: ${day}` };
+  }
+  let year = today.getFullYear();
+  let month = today.getMonth() + 1;
+
+  for (let offset = 0; offset <= 12; offset += 1) {
+    const candidate = buildValidatedDate(year, month, day);
+    if (candidate && candidate.getTime() >= today.getTime()) {
+      return { date: candidate };
+    }
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return { date: null, error: `Nieprawidłowy dzień miesiąca: ${day}` };
+}
+
 function parseCountToken(raw) {
   if (/^\d+$/.test(raw)) {
     const num = Number(raw);
@@ -361,16 +545,10 @@ export function cleanProductName(raw) {
 
 /**
  * Wyszukuje wszystkie niepokrywające się wzorce dat w tekście (pod dyktowanie bez przecinków).
+ * Obsługuje daty cyfrowe, słowne po polsku (1–31 + miesiąc), pary porządkowe ("dwunastego dwunastego"),
+ * zwroty względne, dni tygodnia, same dni po "do" ("do 12", "do dwunastego") oraz wspólny kontekst miesiąca.
  * @param {string} raw
  * @param {Date} today
- * @returns {Array<{
- *   start: number,
- *   end: number,
- *   date: string | null,
- *   status: 'valid' | 'invalid',
- *   error: string | null,
- *   tag?: 'frozen' | 'opened'
- * }>}
  */
 function findAllDateMatches(raw, today) {
   const folded = foldPolish(raw);
@@ -387,9 +565,10 @@ function findAllDateMatches(raw, today) {
   const BOUNDARY_START = '(?:^|[\\s\\-–—:;,()])';
   const BOUNDARY_END = '(?=$|[\\s.,;!?\\n])';
   const STATUS_OPT =
-    '(?:(?:wazn(?:e|a|y|ego|ej|ych)|przydatn(?:e|a|y|ego|ej)|zdatn(?:e|a|y)|termin(?:\\s+(?:waznosci|przydatnosci))?|data(?:\\s+waznosci)?|spozyc|zuzyc)\\s+)?';
-  const PREFIX_OPT = `(?:${STATUS_OPT}(?:(?:z\\s+data|(?:do|na)(?:\\s+dat[ae])?)\\s+)?)`;
+    '(?:(?:(?:jest|sa|bedzie|ma|maja|mam|mamy)\\s+)?(?:wazn(?:e|a|y|ego|ej|ych)|przydatn(?:e|a|y|ego|ej)|zdatn(?:e|a|y)|dobr(?:e|a|y)|termin(?:\\s+(?:waznosci|przydatnosci))?|data(?:\\s+waznosci)?|spozyc|zuzyc|konczy\\s+sie|koncza\\s+sie|skonczy\\s+sie|wytrzyma)\\s+)?';
+  const PREFIX_OPT = `(?:${STATUS_OPT}(?:(?:z\\s+data|(?:do|na)(?:\\s+(?:dat[ae]|dnia))?)\\s+)?)`;
   const MONTH_PART_PREFIX = `(?:${STATUS_OPT}(?:(?:do|na|w|we|pod|od|ok\\.?|okolo|z)\\s+)?)`;
+  const DAY_TIME_TAIL = '(?:\\s+(?:rano|rana|wieczorem|wieczora|poludnia|poludnie))?';
 
   // 1. ISO YYYY-MM-DD
   {
@@ -497,11 +676,11 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 3c. Nazwy miesięcy po polsku: np. "do 12 grudnia", "5 sty 2027"
+  // 3c. Nazwy miesięcy po polsku z cyfrą: np. "do 12 grudnia", "12. grudnia", "12-go grudnia", "5 sty 2027"
   {
     const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
     const rx = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}(\\d{1,2})\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(\\d{1,2})(?:\\.|(?:-?go))?\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -517,6 +696,66 @@ function findAllDateMatches(raw, today) {
         addMatch(start, end, dt
           ? { date: toIsoDate(dt), status: 'valid', error: null }
           : { date: null, status: 'invalid', error: `Nieprawidłowa data: ${dNum} ${m[2]} ${yNum}` });
+      } else {
+        const res = resolveYearlessDate(mNum, dNum, today);
+        addMatch(start, end, res.date
+          ? { date: toIsoDate(res.date), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: res.error || 'Nieprawidłowa data' });
+      }
+    }
+  }
+
+  // 3d. Słowne daty polskie (1–31) + nazwa miesiąca:
+  //     np. "do dwunastego grudnia", "dwudziestego pierwszego stycznia", "ósmego grudnia 2026"
+  {
+    const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
+    const rx = new RegExp(
+      `${BOUNDARY_START}${PREFIX_OPT}(${SPOKEN_DAY_ALT})\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const dNum = parseSpokenDay(m[1]);
+      const mNum = MONTH_MAP.get(m[2]);
+      if (dNum === null || !mNum) continue;
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const yNum = m[3] ? Number(m[3]) : null;
+      if (yNum !== null) {
+        const dt = buildValidatedDate(yNum, mNum, dNum);
+        addMatch(start, end, dt
+          ? { date: toIsoDate(dt), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: `Nieprawidłowa data: ${dNum} ${m[2]} ${yNum}` });
+      } else {
+        const res = resolveYearlessDate(mNum, dNum, today);
+        addMatch(start, end, res.date
+          ? { date: toIsoDate(res.date), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: res.error || 'Nieprawidłowa data' });
+      }
+    }
+  }
+
+  // 3e. Słowne pary porządkowe DD MM: np. "dwunastego dwunastego", "ósmego dwunastego", "dwudziestego pierwszego pierwszego"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${PREFIX_OPT}(${ORDINAL_DAY_ALT})\\s+(${ORDINAL_MONTH_GENITIVE_ALT})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const dNum = ORDINAL_DAY_ONLY_MAP.get(m[1].trim().replace(/\s+/g, ' '));
+      const mNum = ORDINAL_MONTH_GENITIVE_MAP.get(m[2]);
+      if (!dNum || !mNum) continue;
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const yNum = m[3] ? Number(m[3]) : null;
+      if (yNum !== null) {
+        const dt = buildValidatedDate(yNum, mNum, dNum);
+        addMatch(start, end, dt
+          ? { date: toIsoDate(dt), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: `Nieprawidłowa data: ${dNum}.${mNum}.${yNum}` });
       } else {
         const res = resolveYearlessDate(mNum, dNum, today);
         addMatch(start, end, res.date
@@ -604,11 +843,15 @@ function findAllDateMatches(raw, today) {
         },
       },
       {
-        pattern: `${BOUNDARY_START}za\\s+poltora\\s+tygodnia${BOUNDARY_END}`,
+        pattern: `${BOUNDARY_START}za\\s+poltor(?:a|ej)\\s+tygodnia${BOUNDARY_END}`,
         resolve: () => ({ date: toIsoDate(addDays(today, 10)), status: 'valid', error: null }),
       },
       {
-        pattern: `${BOUNDARY_START}za\\s+poltora\\s+miesiaca${BOUNDARY_END}`,
+        pattern: `${BOUNDARY_START}za\\s+pol\\s+miesiaca${BOUNDARY_END}`,
+        resolve: () => ({ date: toIsoDate(addDays(today, 15)), status: 'valid', error: null }),
+      },
+      {
+        pattern: `${BOUNDARY_START}za\\s+poltor(?:a|ej)\\s+miesiaca${BOUNDARY_END}`,
         resolve: () => ({ date: toIsoDate(addDays(today, 45)), status: 'valid', error: null }),
       },
       {
@@ -626,6 +869,10 @@ function findAllDateMatches(raw, today) {
       {
         pattern: `${BOUNDARY_START}(?:w\\s+przyszlym\\s+tygodniu|przyszly\\s+tydzien)${BOUNDARY_END}`,
         resolve: () => ({ date: toIsoDate(addDays(today, 7)), status: 'valid', error: null }),
+      },
+      {
+        pattern: `${BOUNDARY_START}(?:w\\s+przyszlym\\s+miesiacu|przyszly\\s+miesiac)${BOUNDARY_END}`,
+        resolve: () => ({ date: toIsoDate(addMonths(today, 1)), status: 'valid', error: null }),
       },
       {
         pattern: `${BOUNDARY_START}za\\s+pol\\s+roku${BOUNDARY_END}`,
@@ -651,13 +898,13 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 6. Wyrażenia względne ("za X dni", "3 dni", "+Xd", "za tydzień", "za X miesięcy")
+  // 6. Wyrażenia względne ("za X dni", "na X dni", "3 dni", "+Xd", "za tydzień", "za X miesięcy", "za rok")
   {
     const numAlt = Array.from(NUMBER_WORDS.keys()).join('|');
     const APPROX_OPT = '(?:(?:okolo|ok\\.?|jakies)\\s+)?';
 
     const rxDays = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}(?:(?:za|przez)\\s+${APPROX_OPT}(\\d+|${numAlt})\\s*(?:dzien|dni|dnia|d)|\\+(\\d+)\\s*(?:dzien|dni|dnia|d)?|(\\d+|${numAlt})\\s+(?:dni|dzien))${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(?:(?:za|przez|na)\\s+${APPROX_OPT}(\\d+|${numAlt})\\s*(?:dzien|dni|dnia|d)|\\+(\\d+)\\s*(?:dzien|dni|dnia|d)?|(\\d+|${numAlt})\\s+(?:dni|dzien))${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -674,7 +921,7 @@ function findAllDateMatches(raw, today) {
     }
 
     const rxWeeks = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}za\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:tydzien|tygodnie|tygodni|tyg)${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(?:za|przez|na)\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:tydzien|tygodnie|tygodni|tyg)${BOUNDARY_END}`,
       'g'
     );
     while ((m = rxWeeks.exec(folded)) !== null) {
@@ -690,7 +937,7 @@ function findAllDateMatches(raw, today) {
     }
 
     const rxMonths = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}za\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:miesiac|miesiace|miesiecy|msc)${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(?:za|przez|na)\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:miesiac|miesiace|miesiecy|msc)${BOUNDARY_END}`,
       'g'
     );
     while ((m = rxMonths.exec(folded)) !== null) {
@@ -704,23 +951,41 @@ function findAllDateMatches(raw, today) {
         });
       }
     }
+
+    const rxYears = new RegExp(
+      `${BOUNDARY_START}${PREFIX_OPT}za\\s+${APPROX_OPT}(?:(\\d+|${numAlt})\\s+)?(?:rok|lata|lat)${BOUNDARY_END}`,
+      'g'
+    );
+    while ((m = rxYears.exec(folded)) !== null) {
+      const count = m[1] ? parseCountToken(m[1]) : 1;
+      if (count !== null && count <= 10) {
+        const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+        addMatch(m.index + leadLen, m.index + m[0].length, {
+          date: toIsoDate(addMonths(today, count * 12)),
+          status: 'valid',
+          error: null,
+        });
+      }
+    }
   }
 
-  // 7. Dziś / jutro / do jutra / pojutrze (z ochroną przed "Dzisiaj kupiłem..." na początku zdania)
+  // 7. Dziś / jutro / do jutra / pojutrze / do pojutrza (z ochroną przed "Dzisiaj kupiłem..." na początku zdania)
   {
-    const rx = new RegExp(`${BOUNDARY_START}(${PREFIX_OPT})(dzisiaj|dzis|jutro|jutra|pojutrze)${BOUNDARY_END}`, 'g');
+    const rx = new RegExp(`${BOUNDARY_START}(${PREFIX_OPT})(dzisiaj|dzis|jutro|jutra|pojutrze|pojutrza)${DAY_TIME_TAIL}${BOUNDARY_END}`, 'g');
     let m;
     while ((m = rx.exec(folded)) !== null) {
       const hasPrefix = Boolean(m[1] && m[1].trim());
       const word = m[2];
-      if (word === 'jutra' && !hasPrefix) continue;
+      if ((word === 'jutra' || word === 'pojutrza') && !hasPrefix) continue;
       const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
       const start = m.index + leadLen;
       const end = m.index + m[0].length;
       if ((word === 'dzis' || word === 'dzisiaj') && !hasPrefix && !cleanProductName(raw.slice(0, start)) && folded.slice(end).trim().length > 0) {
         continue;
       }
-      const offset = word === 'pojutrze' ? 2 : word === 'jutro' || word === 'jutra' ? 1 : 0;
+      const offset =
+        word === 'pojutrze' || word === 'pojutrza' ? 2 :
+        word === 'jutro' || word === 'jutra' ? 1 : 0;
       addMatch(start, end, {
         date: toIsoDate(addDays(today, offset)),
         status: 'valid',
@@ -733,7 +998,7 @@ function findAllDateMatches(raw, today) {
   {
     const wdAlt = Array.from(WEEKDAY_MAP.keys()).join('|');
     const rx = new RegExp(
-      `${BOUNDARY_START}(?:${STATUS_OPT}(?:w|we|na|do)\\s+)?((?:przyszly|przyszlego|przyszla|nastepny|nastepnego|nastepna)\\s+)?(${wdAlt})${BOUNDARY_END}`,
+      `${BOUNDARY_START}(?:${STATUS_OPT}(?:w|we|na|do)\\s+)?((?:przyszly|przyszlego|przyszla|nastepny|nastepnego|nastepna)\\s+)?(${wdAlt})${DAY_TIME_TAIL}${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -755,7 +1020,124 @@ function findAllDateMatches(raw, today) {
     }
   }
 
+  // 9a. Sam dzień miesiąca słownie (porządkowo) po "do"/"na": np. "serek do dwunastego", "mleko na ósmego"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${STATUS_OPT}(?:do|na)(?:\\s+dnia)?\\s+(${ORDINAL_DAY_ALT})${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const dNum = ORDINAL_DAY_ONLY_MAP.get(m[1].trim().replace(/\s+/g, ' '));
+      if (!dNum) continue;
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const res = resolveNextDayOfMonth(dNum, today);
+      if (res.date) {
+        addMatch(start, end, {
+          date: toIsoDate(res.date),
+          status: 'valid',
+          error: null,
+          dayOnly: dNum,
+        });
+      }
+    }
+  }
+
+  // 9b. Sam dzień miesiąca cyfrowo po wyraźnym "do": np. "szynka do 12", "serek wiejski do 8", "mleko do 15-go"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${STATUS_OPT}(?:do(?:\\s+dnia)?|na\\s+dzien)\\s+(\\d{1,2})(?:\\.|(?:-?go))?(?![%\\d])${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const dNum = Number(m[1]);
+      if (dNum < 1 || dNum > 31) continue;
+      const after = folded.slice(m.index + m[0].length).trimStart();
+      if (/^(?:%|kg|g|ml|l|mg|szt|zl|pln|dni|dzien|tyg|mies|lat|rok|godz|min|osob|porcj)\b/i.test(after)) {
+        continue;
+      }
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const res = resolveNextDayOfMonth(dNum, today);
+      if (res.date) {
+        addMatch(start, end, {
+          date: toIsoDate(res.date),
+          status: 'valid',
+          error: null,
+          dayOnly: dNum,
+        });
+      }
+    }
+  }
+
+  // 10. Wspólny kontekst miesiąca dla wcześniejszych wpisów bez miesiąca:
+  //     np. "Szynka mam do 12 serek wiejski do 8 i to wszystko jest w grudniu do tego chleb jutro"
+  {
+    const locMonthAlt = Array.from(LOCATIVE_MONTH_MAP.keys()).join('|');
+    const rx = new RegExp(
+      `${BOUNDARY_START}(?:(?:i|a)\\s+)?(?:(?:to\\s+)?wszystko(?:\\s+(?:jest|sa|bedzie))?\\s+|(?:jest|sa)\\s+)?w\\s+(${locMonthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const mNum = LOCATIVE_MONTH_MAP.get(m[1]);
+      const yNum = m[2] ? Number(m[2]) : null;
+      const hasPrecedingDayOnly = matches.some((prev) => prev.end <= start && typeof prev.dayOnly === 'number');
+      if (mNum && hasPrecedingDayOnly) {
+        addMatch(start, end, {
+          date: null,
+          status: 'month-context',
+          error: null,
+          contextMonth: mNum,
+          contextYear: yNum,
+        });
+      }
+    }
+  }
+
   matches.sort((a, b) => a.start - b.start);
+
+  // Zastosuj wspólny kontekst miesiąca do poprzedzających go wpisów dayOnly
+  for (let i = 0; i < matches.length; i += 1) {
+    const ctx = matches[i];
+    if (ctx.status !== 'month-context') continue;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = matches[j];
+      if (prev.status === 'month-context') break;
+      if (typeof prev.dayOnly !== 'number') continue;
+      if (ctx.contextYear !== null) {
+        const dt = buildValidatedDate(ctx.contextYear, ctx.contextMonth, prev.dayOnly);
+        if (dt) {
+          prev.date = toIsoDate(dt);
+          prev.status = 'valid';
+          prev.error = null;
+        } else {
+          prev.date = null;
+          prev.status = 'invalid';
+          prev.error = `Nieprawidłowa data: ${prev.dayOnly}.${ctx.contextMonth}.${ctx.contextYear}`;
+        }
+      } else {
+        const res = resolveYearlessDate(ctx.contextMonth, prev.dayOnly, today);
+        if (res.date) {
+          prev.date = toIsoDate(res.date);
+          prev.status = 'valid';
+          prev.error = null;
+        } else {
+          prev.date = null;
+          prev.status = 'invalid';
+          prev.error = res.error || 'Nieprawidłowa data';
+        }
+      }
+    }
+  }
+
   return matches;
 }
 
@@ -792,7 +1174,7 @@ export function parseSingleEntry(rawEntry, now = new Date()) {
     return { raw: '', name: '', date: null, status: 'invalid', error: 'Pusty wpis' };
   }
   const today = getLocalToday(now);
-  const matches = findAllDateMatches(raw, today);
+  const matches = findAllDateMatches(raw, today).filter((m) => m.status !== 'month-context');
   if (matches.length === 0) {
     return {
       raw,
@@ -850,7 +1232,8 @@ export function parseBatchInput(input, now = new Date()) {
 
   for (const segment of segments) {
     const matches = findAllDateMatches(segment, today);
-    if (matches.length === 0) {
+    const dateMatchesCount = matches.filter((m) => m.status !== 'month-context').length;
+    if (dateMatchesCount === 0) {
       const cleaned = cleanProductName(segment);
       if (cleaned) {
         results.push({
@@ -867,14 +1250,20 @@ export function parseBatchInput(input, now = new Date()) {
     let cursor = 0;
     for (let idx = 0; idx < matches.length; idx += 1) {
       const m = matches[idx];
+      if (m.status === 'month-context') {
+        cursor = m.end;
+        continue;
+      }
+
       const nameSlice = segment.slice(cursor, m.start);
       let name = cleanProductName(nameSlice);
       const rawChunk = segment.slice(cursor, m.end).trim();
 
       // Jeśli data stała na samym początku przed nazwą (np. "12.12 Szynka") i to jedyna data w segmencie
-      if (!name && idx === 0 && matches.length === 1) {
-        name = cleanProductName(segment.slice(m.end));
-        cursor = segment.length;
+      if (!name && idx === 0 && dateMatchesCount === 1) {
+        const afterEnd = matches.length > 1 ? matches[1].start : segment.length;
+        name = cleanProductName(segment.slice(m.end, afterEnd));
+        cursor = afterEnd;
       } else {
         cursor = m.end;
       }
