@@ -11,16 +11,20 @@ import {
   getFoodMeta,
   getLocalToday,
   getProductStatus,
+  getTypicalShelfDays,
   parseBatchInput,
   parseIsoDate,
   toIsoDate,
 } from './parser.js';
+import { setUserAliases } from './normalizer.js';
 import {
   MAX_NAME_LENGTH,
   MAX_PRODUCTS,
   createProductId,
   isStorageFallbackActive,
   isValidIsoDate,
+  learnCustomAlias,
+  loadCustomAliases,
   loadPrefs,
   loadProducts,
   loadShoppingList,
@@ -621,6 +625,20 @@ function renderLivePreview() {
     }
 
     chipsWrap.appendChild(chip);
+
+    if (entry.status === 'missing-date' && !pendingDefaultDateIso && entry.name) {
+      const typicalDays = getTypicalShelfDays(entry.name);
+      if (typicalDays !== null) {
+        const suggestedIso = toIsoDate(addDays(getLocalToday(), typicalDays));
+        const suggestBtn = document.createElement('button');
+        suggestBtn.type = 'button';
+        suggestBtn.className = 'pill-chip';
+        suggestBtn.title = `Ustaw typową świeżość dla ${entry.name}: +${typicalDays} dni (${formatDisplayDate(suggestedIso)})`;
+        suggestBtn.textContent = `💡 ${entry.name}: +${typicalDays}d`;
+        suggestBtn.addEventListener('click', () => applySuggestedDateForEntry(entry.raw, entry.name, suggestedIso));
+        chipsWrap.appendChild(suggestBtn);
+      }
+    }
   }
 
   els.livePreview.append(summary, chipsWrap);
@@ -746,6 +764,36 @@ function handleAddSubmit(event) {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       targetEl.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
     }
+  }
+}
+
+function applySuggestedDateForEntry(rawChunk, cleanName, isoDate) {
+  if (!isValidIsoDate(isoDate)) return;
+  const displayDate = formatDisplayDate(isoDate);
+  const currentEntries = parseBatchInput(els.productInput.value);
+  let replaced = false;
+
+  const rebuilt = currentEntries.map((e) => {
+    if (!replaced && e.status === 'missing-date' && (e.raw === rawChunk || e.name === cleanName)) {
+      replaced = true;
+      return `${e.name} ${displayDate}`;
+    }
+    return e.raw;
+  });
+
+  if (!replaced) {
+    applyQuickDateIso(isoDate);
+    return;
+  }
+
+  pendingDefaultDateIso = null;
+  syncQuickDateSelectionUi();
+  els.productInput.value = rebuilt.join(', ');
+  renderLivePreview();
+
+  const check = parseBatchInput(els.productInput.value);
+  if (check.length > 0 && check.every((e) => e.status === 'valid')) {
+    els.addForm.requestSubmit();
   }
 }
 
@@ -1145,10 +1193,11 @@ function renderShoppingList() {
     const actions = document.createElement('div');
     actions.className = 'product-actions';
 
+    const typicalDays = getTypicalShelfDays(item.name) ?? 7;
     const toFridgeBtn = document.createElement('button');
     toFridgeBtn.type = 'button';
     toFridgeBtn.className = 'btn btn-secondary btn-sm';
-    toFridgeBtn.title = `Kupione — wrzuć ${item.name} do lodówki (+7 dni)`;
+    toFridgeBtn.title = `Kupione — wrzuć ${item.name} do lodówki (+${typicalDays} dni)`;
     toFridgeBtn.textContent = '→ Lodówka';
     toFridgeBtn.addEventListener('click', (ev) => {
       if (products.length >= MAX_PRODUCTS) {
@@ -1158,7 +1207,7 @@ function renderShoppingList() {
       products.push({
         id: createProductId(),
         name: item.name,
-        date: toIsoDate(addDays(getLocalToday(), 7)),
+        date: toIsoDate(addDays(getLocalToday(), typicalDays)),
         createdAt: Date.now(),
       });
       commitProducts();
@@ -1167,7 +1216,8 @@ function renderShoppingList() {
       saveShoppingList(shoppingList);
       updateStatusBanner();
       renderShoppingList();
-      showToast(`Przeniesiono „${item.name}” do lodówki (+7 dni)`);
+      const daysWord = typicalDays === 1 ? 'dzień' : 'dni';
+      showToast(`Przeniesiono „${item.name}” do lodówki (+${typicalDays} ${daysWord})`);
     });
 
     const delBtn = document.createElement('button');
@@ -1262,6 +1312,7 @@ function handleEditSubmit(event) {
     return;
   }
 
+  const prevItem = products.find((item) => item.id === editingProductId);
   const nextTag = els.editDialog.dataset.pendingTag;
   products = products.map((item) => {
     if (item.id !== editingProductId) return item;
@@ -1269,10 +1320,16 @@ function handleEditSubmit(event) {
     if (nextTag === 'frozen' || nextTag === 'opened') updated.tag = nextTag;
     return updated;
   });
+  let learnedAlias = false;
+  if (prevItem && prevItem.name.toLowerCase() !== name.toLowerCase()) {
+    const res = learnCustomAlias(prevItem.name, name);
+    learnedAlias = res.learned;
+    setUserAliases(res.aliases);
+  }
   editingProductId = null;
   closeDialog(els.editDialog);
   commitProducts();
-  showToast(`Zaktualizowano: ${name}`);
+  showToast(learnedAlias ? `Zaktualizowano: ${name} (zapamiętano skrót)` : `Zaktualizowano: ${name}`);
 }
 
 function openIcsDialog(items) {
@@ -1634,6 +1691,7 @@ function registerServiceWorker() {
 }
 
 function init() {
+  setUserAliases(loadCustomAliases());
   products = loadProducts();
   shoppingList = loadShoppingList();
   applyTheme(prefs.theme);
@@ -1779,13 +1837,27 @@ function init() {
   });
 
   els.importMergeBtn.addEventListener('click', () => {
+    const existingKeys = new Set(products.map((p) => `${p.name.toLowerCase()}|${p.date}`));
+    const uniqueIncoming = pendingImportItems.filter((item) => {
+      const key = `${item.name.toLowerCase()}|${item.date}`;
+      if (existingKeys.has(key)) return false;
+      existingKeys.add(key);
+      return true;
+    });
     const space = Math.max(0, MAX_PRODUCTS - products.length);
-    const added = pendingImportItems.slice(0, space);
+    const added = uniqueIncoming.slice(0, space);
     products.push(...added);
+    const skipped = pendingImportItems.length - uniqueIncoming.length;
     pendingImportItems = [];
     closeDialog(els.importDialog);
     commitProducts();
-    showToast(`Dopisano produktów: ${added.length}`);
+    if (added.length === 0 && skipped > 0) {
+      showToast('Wszystkie produkty z linku są już w Twojej lodówce.');
+    } else if (skipped > 0) {
+      showToast(`Dopisano: ${added.length} (pominięto ${skipped} duplikatów)`);
+    } else {
+      showToast(`Dopisano produktów: ${added.length}`);
+    }
   });
 
   els.importReplaceBtn.addEventListener('click', () => {

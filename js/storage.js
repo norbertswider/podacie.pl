@@ -1,23 +1,46 @@
 /**
  * @file storage.js
  * Bezpieczna warstwa zapisu w localStorage z automatycznym planem awaryjnym (RAM)
- * dla produktów, preferencji, statystyk "Uratowane" oraz mini-listy zakupów.
+ * dla produktów, preferencji, statystyk "Uratowane", mini-listy zakupów
+ * oraz prywatnego słownika skrótów użytkownika (samouczące się aliasy 100% lokalnie).
  */
 
 const PRODUCTS_KEY = 'podacie_products_v1';
 const PREFS_KEY = 'podacie_prefs_v1';
 const STATS_KEY = 'podacie_stats_v1';
 const SHOPPING_KEY = 'podacie_shopping_v1';
+const ALIASES_KEY = 'podacie_aliases_v1';
 
 export const MAX_NAME_LENGTH = 80;
 export const MAX_PRODUCTS = 200;
+export const MAX_CUSTOM_ALIASES = 100;
 export const ESTIMATED_ITEM_VALUE_PLN = 12;
 
 let memoryProducts = [];
 let memoryPrefs = {};
 let memoryStats = { savedCount: 0, wastedCount: 0 };
 let memoryShopping = [];
+let memoryAliases = {};
 let storageFallbackActive = false;
+
+function foldAliasKey(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const lower = text[i].toLowerCase();
+    const mapped =
+      lower === 'ą' ? 'a' :
+      lower === 'ć' ? 'c' :
+      lower === 'ę' ? 'e' :
+      lower === 'ł' ? 'l' :
+      lower === 'ń' ? 'n' :
+      lower === 'ó' ? 'o' :
+      lower === 'ś' ? 's' :
+      lower === 'ź' || lower === 'ż' ? 'z' :
+      lower;
+    out += mapped.length === 1 ? mapped : ' ';
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
 
 /**
  * Sprawdza poprawność daty w formacie YYYY-MM-DD w kalendarzu lokalnym.
@@ -260,4 +283,78 @@ export function saveShoppingList(list) {
     storageFallbackActive = true;
   }
   return clean;
+}
+
+function sanitizeAliasesRecord(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean = {};
+  const entries = Object.entries(raw);
+  for (const [k, v] of entries) {
+    if (Object.keys(clean).length >= MAX_CUSTOM_ALIASES) break;
+    const key = foldAliasKey(sanitizeProductName(k));
+    const val = sanitizeProductName(v);
+    if (key.length < 2 || !val || key === foldAliasKey(val)) continue;
+    clean[key] = val;
+  }
+  return clean;
+}
+
+/**
+ * Wczytuje prywatny słownik skrótów użytkownika (np. "kabanoski z biedry" -> "Kabanosy").
+ * @returns {Record<string, string>}
+ */
+export function loadCustomAliases() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...memoryAliases };
+    }
+    const raw = window.localStorage.getItem(ALIASES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const clean = sanitizeAliasesRecord(parsed);
+    memoryAliases = clean;
+    return { ...clean };
+  } catch {
+    return { ...memoryAliases };
+  }
+}
+
+export function saveCustomAliases(aliases) {
+  const clean = sanitizeAliasesRecord(aliases);
+  memoryAliases = clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ALIASES_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    storageFallbackActive = true;
+  }
+  return { ...clean };
+}
+
+/**
+ * Zapisuje lokalnie korektę nazwy wykonaną przez użytkownika w oknie edycji.
+ * Następnym razem aplikacja automatycznie rozpozna tę frazę bez udziału AI.
+ * @param {string} rawFrom
+ * @param {string} canonicalTo
+ * @returns {{ learned: boolean, aliases: Record<string, string> }}
+ */
+export function learnCustomAlias(rawFrom, canonicalTo) {
+  const fromKey = foldAliasKey(sanitizeProductName(rawFrom));
+  const toVal = sanitizeProductName(canonicalTo);
+  const current = loadCustomAliases();
+
+  if (fromKey.length < 3 || !toVal || fromKey === foldAliasKey(toVal)) {
+    return { learned: false, aliases: current };
+  }
+
+  // Jeśli przekraczamy limit, usuwamy najstarszy wpis (FIFO)
+  const keys = Object.keys(current);
+  if (!Object.prototype.hasOwnProperty.call(current, fromKey) && keys.length >= MAX_CUSTOM_ALIASES) {
+    delete current[keys[0]];
+  }
+
+  current[fromKey] = toVal;
+  const saved = saveCustomAliases(current);
+  return { learned: true, aliases: saved };
 }

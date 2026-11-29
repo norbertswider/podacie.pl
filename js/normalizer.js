@@ -254,6 +254,8 @@ const WORD_GROUPS = [
   ['pita', 'pita', 'pite', 'pity'],
   ['tortilla', 'tortilla', 'tortille', 'tortilli'],
   ['tosty', 'tosty', 'tostow'],
+  ['płatki', 'platki', 'platkow'],
+  ['owsianka', 'owsianka', 'owsianke', 'owsianki'],
 
   // Nabiał, sery i tłuszcze
   ['ser', 'ser', 'sera', 'serem', 'serze'],
@@ -612,6 +614,36 @@ function applySuffixFallback(orig, fold) {
  * @param {string} rawText
  * @returns {string}
  */
+
+// Prywatny słownik użytkownika (ładowany z localStorage przez app.js)
+const USER_CUSTOM_ALIASES = new Map();
+
+/**
+ * Podpina prywatny słownik skrótów użytkownika (np. po ręcznej edycji nazwy produktu).
+ * @param {Record<string, string> | Map<string, string>} aliases
+ */
+export function setUserAliases(aliases) {
+  USER_CUSTOM_ALIASES.clear();
+  if (!aliases) return;
+  const entries = aliases instanceof Map ? Array.from(aliases.entries()) : Object.entries(aliases);
+  for (const [k, v] of entries) {
+    if (typeof k !== 'string' || typeof v !== 'string') continue;
+    const key = foldPolish(k).replace(/\s+/g, ' ').trim();
+    const val = v.replace(/\s+/g, ' ').trim();
+    if (key.length >= 2 && val) {
+      USER_CUSTOM_ALIASES.set(key, val);
+    }
+  }
+}
+
+/**
+ * Zwraca kopię aktywnego prywatnego słownika skrótów użytkownika.
+ * @returns {Record<string, string>}
+ */
+export function getUserAliases() {
+  return Object.fromEntries(USER_CUSTOM_ALIASES.entries());
+}
+
 export function normalizeProductName(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return '';
   const words = rawText.trim().split(/\s+/).filter(Boolean);
@@ -621,6 +653,12 @@ export function normalizeProductName(rawText) {
     orig,
     fold: foldPolish(orig),
   }));
+
+  // Warstwa 0.5: prywatny słownik użytkownika (samouczące się skróty z localStorage)
+  const fullFolded = tokens.map((t) => t.fold).join(' ');
+  if (USER_CUSTOM_ALIASES.has(fullFolded)) {
+    return USER_CUSTOM_ALIASES.get(fullFolded);
+  }
 
   // Samodzielne skróty/zdrobnienia (np. samo "serek" -> "ser żółty", samo "mielone" -> "mięso mielone")
   if (tokens.length === 1 && STANDALONE_ALIASES.has(tokens[0].fold)) {
