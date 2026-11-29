@@ -2,11 +2,13 @@
  * @file parser.js
  * W 100% deterministyczny polski parser dat ważności produktów (zero API / zero AI).
  * Zoptymalizowany pod dyktowanie głosowe bez interpunkcji, słowne daty polskie (1–31),
+ * złożone daty wieloletnie ("do lutego za dwa lata", "w marcu przyszłego roku", "02.2028"),
  * potoczne zwroty kuchenne, współdzielony kontekst miesiąca ("i to wszystko w grudniu"),
- * czyszczenie słów-wypełniaczy, normalizację nazw (js/normalizer.js) oraz dopasowanie ikonek jedzenia.
+ * czyszczenie słów-wypełniaczy, normalizację nazw (js/normalizer.js) oraz lokalną bazę produktów (js/products-db.js).
  */
 
 import { foldPolish, normalizeProductName } from './normalizer.js';
+import { lookupProductMeta } from './products-db.js';
 
 export { foldPolish, normalizeProductName };
 
@@ -23,6 +25,22 @@ const MONTH_MAP = new Map([
   ['paz', 10], ['pazdziernik', 10], ['pazdziernika', 10], ['pazdzierniku', 10],
   ['lis', 11], ['listopad', 11], ['listopada', 11], ['listopadzie', 11],
   ['gru', 12], ['grudzien', 12], ['grudnia', 12], ['grudniu', 12],
+]);
+
+// Wyłącznie pełne nazwy miesięcy (bez skrótów jak "sie" = "się", "lis", "mar") do reguł bez dnia
+const FULL_MONTH_MAP = new Map([
+  ['styczen', 1], ['stycznia', 1], ['styczniu', 1], ['styczniowi', 1],
+  ['luty', 2], ['lutego', 2], ['lutym', 2],
+  ['marzec', 3], ['marca', 3], ['marcu', 3],
+  ['kwiecien', 4], ['kwietnia', 4], ['kwietniu', 4],
+  ['maj', 5], ['maja', 5], ['maju', 5],
+  ['czerwiec', 6], ['czerwca', 6], ['czerwcu', 6],
+  ['lipiec', 7], ['lipca', 7], ['lipcu', 7],
+  ['sierpien', 8], ['sierpnia', 8], ['sierpniu', 8],
+  ['wrzesien', 9], ['wrzesnia', 9], ['wrzesniu', 9],
+  ['pazdziernik', 10], ['pazdziernika', 10], ['pazdzierniku', 10],
+  ['listopad', 11], ['listopada', 11], ['listopadzie', 11],
+  ['grudzien', 12], ['grudnia', 12], ['grudniu', 12],
 ]);
 
 // Miesiące w miejscowniku dla wspólnego kontekstu ("i to wszystko jest w grudniu")
@@ -97,7 +115,6 @@ const SPOKEN_DAY_TEENS_TENS = [
 const TWENTY_PREFIX = '(?:dwudziestego|dwudziesty|dwudziesta|dwudziestej|dwadziescia|dwudziestu)';
 const THIRTY_PREFIX = '(?:trzydziestego|trzydziesty|trzydziesta|trzydziestej|trzydziesci|trzydziestu)';
 
-// Mapa pojedynczego słowa/frazy porządkowej na numer dnia (1–31)
 const SPOKEN_DAY_LOOKUP = new Map();
 const SPOKEN_DAY_PATTERNS = [];
 
@@ -144,7 +161,6 @@ const ORDINAL_MONTH_GENITIVE_MAP = new Map([
 ]);
 const ORDINAL_MONTH_GENITIVE_ALT = Array.from(ORDINAL_MONTH_GENITIVE_MAP.keys()).join('|');
 
-// Wzorzec wyłącznie form porządkowych (1–31) do bezpiecznego dopasowania bez miesiąca ("do dwunastego", "na ósmego")
 const ORDINAL_BASE_KEYS = Array.from(ORDINAL_DAY_ONLY_MAP.keys());
 const ORDINAL_DAY_PATTERNS = [];
 for (const u of SPOKEN_DAY_UNITS) {
@@ -220,6 +236,7 @@ const TRAILING_FILLERS = [
 
 const DISCOURSE_SPLIT_RX = /\s+(?=(?:(?:i|a)\s+(?:jeszcze\s+)?(?:mam|mamy|jest|sa|dodaj|wrzuc|kupil(?:em|am))|(?:a\s+|i\s+)?(?:takze|oprocz\s+tego|poza\s+tym|do\s+tego)\s+(?:mam|mamy|jest|sa)|dodatkowo\s+(?:mam|mamy|jest|sa))\b)/g;
 
+// Zapasowa tabela kategorii (gdy produkt nie trafi w dokładną bazę js/products-db.js)
 const FOOD_CATEGORIES = [
   {
     icon: '🍞',
@@ -295,19 +312,28 @@ function matchesCategoryKeyword(foldedText, kw) {
 }
 
 /**
- * Zwraca ikonę i kategorię kolorystyczną jedzenia na podstawie lokalnego słownika (zero AI).
+ * Zwraca ikonę emoji i kategorię kolorystyczną jedzenia na podstawie lokalnej bazy
+ * produktów z polskich sklepów (js/products-db.js) oraz zapasowych reguł kategorii (zero AI).
  * @param {string} name
  * @returns {{ icon: string, category: string }}
  */
 export function getFoodMeta(name) {
   if (typeof name !== 'string' || !name.trim()) return { icon: '🥗', category: 'veg' };
-  const folded = foldPolish(normalizeProductName(name) || name);
-  if (EXCLUDED_CATEGORY_TOKENS.some((ex) => folded.includes(ex))) {
+  const rawFolded = foldPolish(name);
+  const normFolded = foldPolish(normalizeProductName(name) || name);
+
+  if (EXCLUDED_CATEGORY_TOKENS.some((ex) => rawFolded.includes(ex) || normFolded.includes(ex))) {
     return { icon: '🥗', category: 'veg' };
   }
+
+  // 1. Precyzyjna lokalna baza produktów (Biedronka/Lidl/Dino/Żabka — konkretne emotki)
+  const dbHit = lookupProductMeta(rawFolded) || (normFolded !== rawFolded ? lookupProductMeta(normFolded) : null);
+  if (dbHit) return dbHit;
+
+  // 2. Fallback ogólnych kategorii
   for (const group of FOOD_CATEGORIES) {
     for (const kw of group.keywords) {
-      if (matchesCategoryKeyword(folded, kw)) {
+      if (matchesCategoryKeyword(normFolded, kw)) {
         return { icon: group.icon, category: group.category };
       }
     }
@@ -316,7 +342,7 @@ export function getFoodMeta(name) {
 }
 
 /**
- * Dopasowuje estetyczną ikonkę jedzenia na podstawie lokalnego słownika (zero AI).
+ * Dopasowuje estetyczną ikonkę jedzenia na podstawie lokalnej bazy (zero AI).
  * @param {string} name
  * @returns {string}
  */
@@ -459,12 +485,42 @@ function resolveNextDayOfMonth(day, today) {
 }
 
 function parseCountToken(raw) {
+  if (!raw) return null;
   if (/^\d+$/.test(raw)) {
     const num = Number(raw);
     return num >= 0 && num <= 3650 ? num : null;
   }
   const folded = foldPolish(raw);
   return NUMBER_WORDS.has(folded) ? NUMBER_WORDS.get(folded) : null;
+}
+
+/**
+ * Rozwiązuje frazę roku względnego lub jawnego (np. "2028", "za dwa lata", "przyszłego roku", "w przyszłym roku").
+ * @param {string | undefined} rawYearPhrase
+ * @param {Date} today
+ * @returns {number | null}
+ */
+function resolveYearSpec(rawYearPhrase, today) {
+  if (!rawYearPhrase) return null;
+  const s = rawYearPhrase.trim().replace(/\s+/g, ' ');
+  if (/^\d{4}$/.test(s)) {
+    const y = Number(s);
+    return y >= 1970 && y <= 2100 ? y : null;
+  }
+  if (/^(?:w\s+tym|tego|biezacego)\s+roku$/.test(s)) {
+    return today.getFullYear();
+  }
+  if (/^(?:(?:w\s+)?(?:przyszlym|nastepnym)|przyszlego|nastepnego)\s+roku$/.test(s)) {
+    return today.getFullYear() + 1;
+  }
+  const relMatch = s.match(/^za\s+(?:(\d+|[a-z]+)\s+)?(?:rok|lata|lat)$/);
+  if (relMatch) {
+    const count = relMatch[1] ? parseCountToken(relMatch[1]) : 1;
+    if (count !== null && count >= 1 && count <= 10) {
+      return today.getFullYear() + count;
+    }
+  }
+  return null;
 }
 
 function resolveMonthEndDate(month, explicitYear, today) {
@@ -545,7 +601,8 @@ export function cleanProductName(raw) {
 
 /**
  * Wyszukuje wszystkie niepokrywające się wzorce dat w tekście (pod dyktowanie bez przecinków).
- * Obsługuje daty cyfrowe, słowne po polsku (1–31 + miesiąc), pary porządkowe ("dwunastego dwunastego"),
+ * Obsługuje daty cyfrowe, słowne po polsku (1–31 + miesiąc), złożone daty z rokiem względnym
+ * ("do lutego za dwa lata", "w przyszłym roku w marcu", "15 lutego za 2 lata"), format MM.YYYY,
  * zwroty względne, dni tygodnia, same dni po "do" ("do 12", "do dwunastego") oraz wspólny kontekst miesiąca.
  * @param {string} raw
  * @param {Date} today
@@ -562,6 +619,10 @@ function findAllDateMatches(raw, today) {
     matches.push({ start, end, ...payload });
   };
 
+  const numAlt = Array.from(NUMBER_WORDS.keys()).join('|');
+  const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
+  const fullMonthAlt = Array.from(FULL_MONTH_MAP.keys()).join('|');
+
   const BOUNDARY_START = '(?:^|[\\s\\-–—:;,()])';
   const BOUNDARY_END = '(?=$|[\\s.,;!?\\n])';
   const STATUS_OPT =
@@ -569,6 +630,11 @@ function findAllDateMatches(raw, today) {
   const PREFIX_OPT = `(?:${STATUS_OPT}(?:(?:z\\s+data|(?:do|na)(?:\\s+(?:dat[ae]|dnia))?)\\s+)?)`;
   const MONTH_PART_PREFIX = `(?:${STATUS_OPT}(?:(?:do|na|w|we|pod|od|ok\\.?|okolo|z)\\s+)?)`;
   const DAY_TIME_TAIL = '(?:\\s+(?:rano|rana|wieczorem|wieczora|poludnia|poludnie))?';
+
+  const REL_YEAR_PHRASE =
+    `(?:za\\s+(?:(?:\\d+|${numAlt})\\s+)?(?:rok|lata|lat)|(?:w\\s+)?(?:przyszlym|nastepnym)\\s+roku|(?:przyszlego|nastepnego)\\s+roku|(?:w\\s+tym|tego|biezacego)\\s+roku)`;
+  const YEAR_TAIL_OPT = `(?:\\s+(?:w\\s+)?(\\d{4}|${REL_YEAR_PHRASE}))?`;
+  const YEAR_TAIL_REQ = `(?:\\s+(?:w\\s+)?(\\d{4}|${REL_YEAR_PHRASE}))`;
 
   // 1. ISO YYYY-MM-DD
   {
@@ -602,11 +668,11 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 3a. Części nazwanego miesiąca: "do połowy stycznia", "pod koniec lutego", "na początku marca"
+  // 3a. Części nazwanego miesiąca (+ opcjonalny rok lub rok względny):
+  //     np. "do połowy stycznia", "do końca lutego za dwa lata", "pod koniec marca przyszłego roku"
   {
-    const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
     const rx = new RegExp(
-      `${BOUNDARY_START}${MONTH_PART_PREFIX}(polow[aeiy]|poczat(?:ek|ku|kiem)|kon(?:iec|ca|cem|cowk[aei]))\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      `${BOUNDARY_START}${MONTH_PART_PREFIX}(polow[aeiy]|poczat(?:ek|ku|kiem)|kon(?:iec|ca|cem|cowk[aei]))\\s+(${monthAlt})${YEAR_TAIL_OPT}${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -616,7 +682,7 @@ function findAllDateMatches(raw, today) {
       const end = m.index + m[0].length;
       const partWord = m[1];
       const mNum = MONTH_MAP.get(m[2]);
-      const yNum = m[3] ? Number(m[3]) : null;
+      const yNum = resolveYearSpec(m[3], today);
 
       if (partWord.startsWith('kon')) {
         const res = resolveMonthEndDate(mNum, yNum, today);
@@ -676,11 +742,11 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 3c. Nazwy miesięcy po polsku z cyfrą: np. "do 12 grudnia", "12. grudnia", "12-go grudnia", "5 sty 2027"
+  // 3c. Nazwy miesięcy po polsku z cyfrą (+ opcjonalny rok lub rok względny):
+  //     np. "do 12 grudnia", "15 lutego za dwa lata", "12 marca przyszłego roku", "5 sty 2027"
   {
-    const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
     const rx = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}(\\d{1,2})(?:\\.|(?:-?go))?\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(\\d{1,2})(?:\\.|(?:-?go))?\\s+(${monthAlt})${YEAR_TAIL_OPT}${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -690,7 +756,7 @@ function findAllDateMatches(raw, today) {
       const end = m.index + m[0].length;
       const dNum = Number(m[1]);
       const mNum = MONTH_MAP.get(m[2]);
-      const yNum = m[3] ? Number(m[3]) : null;
+      const yNum = resolveYearSpec(m[3], today);
       if (yNum !== null) {
         const dt = buildValidatedDate(yNum, mNum, dNum);
         addMatch(start, end, dt
@@ -705,12 +771,11 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 3d. Słowne daty polskie (1–31) + nazwa miesiąca:
-  //     np. "do dwunastego grudnia", "dwudziestego pierwszego stycznia", "ósmego grudnia 2026"
+  // 3d. Słowne daty polskie (1–31) + nazwa miesiąca (+ opcjonalny rok lub rok względny):
+  //     np. "do dwunastego grudnia", "do piętnastego lutego za dwa lata", "dwudziestego pierwszego stycznia przyszłego roku"
   {
-    const monthAlt = Array.from(MONTH_MAP.keys()).join('|');
     const rx = new RegExp(
-      `${BOUNDARY_START}${PREFIX_OPT}(${SPOKEN_DAY_ALT})\\s+(${monthAlt})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
+      `${BOUNDARY_START}${PREFIX_OPT}(${SPOKEN_DAY_ALT})\\s+(${monthAlt})${YEAR_TAIL_OPT}${BOUNDARY_END}`,
       'g'
     );
     let m;
@@ -721,7 +786,7 @@ function findAllDateMatches(raw, today) {
       const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
       const start = m.index + leadLen;
       const end = m.index + m[0].length;
-      const yNum = m[3] ? Number(m[3]) : null;
+      const yNum = resolveYearSpec(m[3], today);
       if (yNum !== null) {
         const dt = buildValidatedDate(yNum, mNum, dNum);
         addMatch(start, end, dt
@@ -736,7 +801,7 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 3e. Słowne pary porządkowe DD MM: np. "dwunastego dwunastego", "ósmego dwunastego", "dwudziestego pierwszego pierwszego"
+  // 3e. Słowne pary porządkowe DD MM: np. "dwunastego dwunastego", "ósmego dwunastego"
   {
     const rx = new RegExp(
       `${BOUNDARY_START}${PREFIX_OPT}(${ORDINAL_DAY_ALT})\\s+(${ORDINAL_MONTH_GENITIVE_ALT})(?:\\s+(\\d{4}))?${BOUNDARY_END}`,
@@ -761,6 +826,106 @@ function findAllDateMatches(raw, today) {
         addMatch(start, end, res.date
           ? { date: toIsoDate(res.date), status: 'valid', error: null }
           : { date: null, status: 'invalid', error: res.error || 'Nieprawidłowa data' });
+      }
+    }
+  }
+
+  // 3f. Miesiąc + rok względny lub jawny (bez podanego dnia -> 1. dzień miesiąca):
+  //     np. "szyneczka do lutego za dwa lata" -> 01.02.2028, "makaron do marca przyszłego roku", "kawa luty 2028"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${MONTH_PART_PREFIX}(${fullMonthAlt})${YEAR_TAIL_REQ}${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      // Ochrona wspólnego kontekstu miesiąca ("i to wszystko jest w grudniu 2026") dla Reguły 10
+      const beforeChunk = folded.slice(0, start).trimEnd();
+      if (/(?:wszystko(?:\s+(?:jest|sa|bedzie))?)$/.test(beforeChunk)) {
+        continue;
+      }
+      const mNum = FULL_MONTH_MAP.get(m[1]);
+      const yNum = resolveYearSpec(m[2], today);
+      if (!mNum || yNum === null) continue;
+      const dt = buildValidatedDate(yNum, mNum, 1);
+      addMatch(start, end, dt
+        ? { date: toIsoDate(dt), status: 'valid', error: null }
+        : { date: null, status: 'invalid', error: `Nieprawidłowa data: ${m[1]} ${yNum}` });
+    }
+  }
+
+  // 3g. Odwrócona kolejność: rok względny + (opcjonalna część/dzień) + miesiąc:
+  //     np. "szyneczka za dwa lata w lutym", "makaron w przyszłym roku 15 lutego", "miód za rok do końca marca"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${PREFIX_OPT}(${REL_YEAR_PHRASE})\\s+(?:(?:do|na|w|we|pod)\\s+)?(?:(polow[aeiy]|poczat(?:ek|ku|kiem)|kon(?:iec|ca|cem))\\s+|(\\d{1,2})(?:\\.|(?:-?go))?\\s+|(${SPOKEN_DAY_ALT})\\s+)?(${fullMonthAlt})${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const yNum = resolveYearSpec(m[1], today);
+      const mNum = FULL_MONTH_MAP.get(m[5]);
+      if (yNum === null || !mNum) continue;
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+
+      const partWord = m[2];
+      const digitDay = m[3] ? Number(m[3]) : null;
+      const spokenDay = m[4] ? parseSpokenDay(m[4]) : null;
+
+      if (partWord && partWord.startsWith('kon')) {
+        const res = resolveMonthEndDate(mNum, yNum, today);
+        addMatch(start, end, res.date
+          ? { date: toIsoDate(res.date), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: res.error || 'Nieprawidłowa data' });
+      } else {
+        const day = digitDay ?? spokenDay ?? (partWord && partWord.startsWith('polow') ? 15 : 1);
+        const dt = buildValidatedDate(yNum, mNum, day);
+        addMatch(start, end, dt
+          ? { date: toIsoDate(dt), status: 'valid', error: null }
+          : { date: null, status: 'invalid', error: `Nieprawidłowa data: ${day}.${mNum}.${yNum}` });
+      }
+    }
+  }
+
+  // 3h. Części roku względnego: "do końca przyszłego roku", "do końca roku za dwa lata", "w połowie przyszłego roku"
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${MONTH_PART_PREFIX}(polow[aeiy]|poczat(?:ek|ku|kiem)|kon(?:iec|ca|cem))\\s+(?:(przyszlego|nastepnego)\\s+roku|roku\\s+(${REL_YEAR_PHRASE}))${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const partWord = m[1];
+      const yNum = m[2] ? today.getFullYear() + 1 : resolveYearSpec(m[3], today);
+      if (yNum === null) continue;
+      const dt = partWord.startsWith('kon')
+        ? buildValidatedDate(yNum, 12, 31)
+        : partWord.startsWith('polow')
+          ? buildValidatedDate(yNum, 6, 30)
+          : buildValidatedDate(yNum, 1, 1);
+      if (dt) addMatch(start, end, { date: toIsoDate(dt), status: 'valid', error: null });
+    }
+  }
+
+  // 4a. Format opakowaniowy MM.YYYY / MM/YYYY / MM-YYYY (np. "02.2028", "12/2027" -> 01.MM.YYYY)
+  {
+    const rx = new RegExp(`${BOUNDARY_START}${PREFIX_OPT}(0?[1-9]|1[0-2])[./-](20\\d{2}|2100)${BOUNDARY_END}`, 'g');
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const dt = buildValidatedDate(Number(m[2]), Number(m[1]), 1);
+      if (dt) {
+        addMatch(start, end, { date: toIsoDate(dt), status: 'valid', error: null });
       }
     }
   }
@@ -875,6 +1040,10 @@ function findAllDateMatches(raw, today) {
         resolve: () => ({ date: toIsoDate(addMonths(today, 1)), status: 'valid', error: null }),
       },
       {
+        pattern: `${BOUNDARY_START}${STATUS_OPT}(?:do\\s+przyszlego\\s+roku|w\\s+przyszlym\\s+roku|przyszly\\s+rok)${BOUNDARY_END}`,
+        resolve: () => ({ date: toIsoDate(buildValidatedDate(today.getFullYear() + 1, 1, 1)), status: 'valid', error: null }),
+      },
+      {
         pattern: `${BOUNDARY_START}za\\s+pol\\s+roku${BOUNDARY_END}`,
         resolve: () => ({ date: toIsoDate(addMonths(today, 6)), status: 'valid', error: null }),
       },
@@ -898,9 +1067,8 @@ function findAllDateMatches(raw, today) {
     }
   }
 
-  // 6. Wyrażenia względne ("za X dni", "na X dni", "3 dni", "+Xd", "za tydzień", "za X miesięcy", "za rok")
+  // 6. Wyrażenia względne ("za X dni", "na X dni", "3 dni", "+Xd", "za tydzień", "za X miesięcy", "za X lat")
   {
-    const numAlt = Array.from(NUMBER_WORDS.keys()).join('|');
     const APPROX_OPT = '(?:(?:okolo|ok\\.?|jakies)\\s+)?';
 
     const rxDays = new RegExp(
@@ -1070,6 +1238,27 @@ function findAllDateMatches(raw, today) {
           error: null,
           dayOnly: dNum,
         });
+      }
+    }
+  }
+
+  // 9c. Sam pełny miesiąc po wyraźnym "do"/"na" (bez dnia i roku -> najbliższy 1. dzień tego miesiąca):
+  //     np. "szyneczka do lutego" -> 01.02.2027, "jogurt do grudnia" -> 01.12.2026
+  {
+    const rx = new RegExp(
+      `${BOUNDARY_START}${STATUS_OPT}(?:do|na)\\s+(${fullMonthAlt})${BOUNDARY_END}`,
+      'g'
+    );
+    let m;
+    while ((m = rx.exec(folded)) !== null) {
+      const mNum = FULL_MONTH_MAP.get(m[1]);
+      if (!mNum) continue;
+      const leadLen = m[0].length - m[0].replace(/^[\s\-–—:;,()]+/, '').length;
+      const start = m.index + leadLen;
+      const end = m.index + m[0].length;
+      const res = resolveYearlessDate(mNum, 1, today);
+      if (res.date) {
+        addMatch(start, end, { date: toIsoDate(res.date), status: 'valid', error: null });
       }
     }
   }

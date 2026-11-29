@@ -16,7 +16,6 @@ import {
   toIsoDate,
 } from './parser.js';
 import {
-  ESTIMATED_ITEM_VALUE_PLN,
   MAX_NAME_LENGTH,
   MAX_PRODUCTS,
   createProductId,
@@ -41,6 +40,14 @@ const LONG_NO_DATE_THRESHOLD = 40;
 const MAX_SHOPPING_ITEMS = 100;
 const NO_DATE_GUIDANCE_MSG =
   "Nie rozpoznałem daty — podaj np. 'Szynka 12 grudnia, Chleb jutro' albo kliknij datę poniżej";
+
+const KITCHEN_LEVELS = [
+  { min: 0, badge: '🥗 Młody Oszczędzacz', nextGoal: 5, nextName: 'Szef Kuchni' },
+  { min: 5, badge: '👨‍🍳 Szef Kuchni', nextGoal: 10, nextName: 'Pogromca Marnowania' },
+  { min: 10, badge: '🔥 Pogromca Marnowania', nextGoal: 25, nextName: 'Mistrz Zero Waste' },
+  { min: 25, badge: '👑 Mistrz Zero Waste', nextGoal: 50, nextName: 'Legenda Lodówki' },
+  { min: 50, badge: '🌟 Legenda Lodówki', nextGoal: 50, nextName: null },
+];
 
 // Stan aplikacji
 let products = [];
@@ -79,7 +86,8 @@ const els = {
   heroRankBadge: document.getElementById('hero-rank-badge'),
   heroHeadline: document.getElementById('hero-headline'),
   heroSubline: document.getElementById('hero-subline'),
-  heroSavedPln: document.getElementById('hero-saved-pln'),
+  heroNextLevel: document.getElementById('hero-next-level'),
+  heroNextLevelLabel: document.getElementById('hero-next-level-label'),
   heroUrgentCount: document.getElementById('hero-urgent-count'),
   scoreHeadline: document.getElementById('score-headline'),
   scoreSubline: document.getElementById('score-subline'),
@@ -178,6 +186,32 @@ const els = {
   infoCopyBtn: document.getElementById('info-copy-btn'),
   infoCloseBtn: document.getElementById('info-close-btn'),
 };
+
+function formatPolishProducts(n) {
+  const abs = Math.abs(n);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (abs === 1) return 'produkt';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'produkty';
+  return 'produktów';
+}
+
+function formatSavedProductsHeadline(n) {
+  const abs = Math.abs(n);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (abs === 1) return '1 uratowany produkt';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} uratowane produkty`;
+  return `${n} uratowanych produktów`;
+}
+
+function getKitchenLevel(count) {
+  let current = KITCHEN_LEVELS[0];
+  for (const lvl of KITCHEN_LEVELS) {
+    if (count >= lvl.min) current = lvl;
+  }
+  return current;
+}
 
 function launchFireworks(originElement = null) {
   try {
@@ -385,25 +419,20 @@ function updateStatusBanner() {
 
 function renderStats(urgentCount = 0) {
   const count = stats.savedCount;
-  const pln = count * ESTIMATED_ITEM_VALUE_PLN;
+  const level = getKitchenLevel(count);
+  const left = level.nextName ? Math.max(0, level.nextGoal - count) : 0;
 
-  els.savedHeaderText.textContent = count > 0 ? `Uratowano: ${count} (~${pln} zł)` : 'Uratowano: 0';
-  els.heroSavedPln.textContent = `${pln} zł`;
+  els.savedHeaderText.textContent = `Uratowano: ${count}`;
   els.heroUrgentCount.textContent = String(urgentCount);
+  els.heroRankBadge.textContent = level.badge;
 
-  let rank = '🥗 Młody Oszczędzacz';
-  let nextGoal = 5;
-  if (count >= 25) {
-    rank = '👑 Mistrz Zero Waste';
-    nextGoal = 50;
-  } else if (count >= 10) {
-    rank = '🔥 Pogromca Marnowania';
-    nextGoal = 25;
-  } else if (count >= 5) {
-    rank = '👨‍🍳 Szef Kuchni';
-    nextGoal = 10;
+  if (left > 0) {
+    els.heroNextLevel.textContent = String(left);
+    els.heroNextLevelLabel.textContent = 'Do kolejnego poziomu';
+  } else {
+    els.heroNextLevel.textContent = 'MAX';
+    els.heroNextLevelLabel.textContent = 'Najwyższy poziom!';
   }
-  els.heroRankBadge.textContent = rank;
 
   if (products.length === 0) {
     els.heroHeadline.textContent = 'Zero wyrzuconego jedzenia';
@@ -417,13 +446,14 @@ function renderStats(urgentCount = 0) {
     els.heroSubline.textContent = 'Wszystkie produkty mają bezpieczny zapas czasu.';
   }
 
-  const word = count === 1 ? 'uratowany produkt' : count >= 2 && count <= 4 ? 'uratowane produkty' : 'uratowanych produktów';
-  els.scoreHeadline.textContent = `${count} ${word} (~${pln} zł)`;
-  const left = Math.max(0, nextGoal - count);
+  els.scoreHeadline.textContent = formatSavedProductsHeadline(count);
   els.scoreSubline.textContent =
-    left > 0 ? `Jeszcze ${left} do kolejnej rangi kuchni!` : 'Osiągnięto najwyższy poziom kuchni!';
+    left > 0
+      ? `Jeszcze ${left} ${formatPolishProducts(left)} do poziomu: ${level.nextName}`
+      : 'Osiągnięto najwyższy poziom kuchni!';
 
-  const pct = Math.min(100, Math.round((count / nextGoal) * 100));
+  const span = Math.max(1, level.nextGoal - level.min);
+  const pct = left === 0 ? 100 : Math.min(100, Math.round(((count - level.min) / span) * 100));
   els.levelProgressFill.className = `level-fill ${getFreshnessWidthClass(Math.max(8, pct))}`;
 }
 
@@ -617,8 +647,6 @@ function handleAddSubmit(event) {
     return;
   }
 
-  // Jeśli użytkownik wybrał szybką datę przed wpisaniem lub wpisał krótki pojedynczy/krótki wpis (<= 40 znaków) bez daty,
-  // uzupełniamy datę automatycznie (wybraną lub Dziś). Długie wpisy (> 40 znaków) bez daty wymagają jawnego wskazania daty.
   const canUseDefaultToday =
     validItems.length === 0 &&
     invalidItems.length === 0 &&
@@ -667,7 +695,6 @@ function handleAddSubmit(event) {
     lastAddedIds.clear();
   }, 1800);
 
-  // Upewniamy się, że dodane produkty będą od razu widoczne w DOM
   if (activeMode !== 'fridge') {
     setActiveMode('fridge');
   }
@@ -710,7 +737,6 @@ function handleAddSubmit(event) {
     showToast(toAdd.length === 1 ? `Dodano: ${toAdd[0].name}` : `Dodano produktów: ${toAdd.length}`);
   }
 
-  // Na mniejszych ekranach przewijamy lekko do listy, aby dodany produkt był od razu widoczny
   if (typeof window !== 'undefined' && window.innerWidth < 920) {
     const firstNewEl = document.querySelector('.product-card.is-just-added');
     const targetEl = firstNewEl || (!els.prioritySection.hidden ? els.prioritySection : els.regularSection);
@@ -1032,7 +1058,7 @@ function removeSingleProduct(id, triggerEl = null) {
   lastDeleted = { items: [target], savedDelta: wasExpired ? 0 : 1, wastedDelta: wasExpired ? 1 : 0 };
   const msg = wasExpired
     ? `Usunięto przeterminowane: ${target.name}`
-    : `Zjedzono: ${target.name} (+${ESTIMATED_ITEM_VALUE_PLN} zł)`;
+    : `Zjedzono: ${target.name} (+1 uratowany produkt)`;
 
   showToast(msg, {
     shopName: target.name,
