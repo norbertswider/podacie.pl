@@ -13,6 +13,11 @@ Desktop.ini
 # Environment & secrets
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+*.pem
+*.key
 
 # Logs & temporary files
 *.log

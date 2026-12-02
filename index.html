@@ -38,7 +38,7 @@
   <meta name="twitter:image" content="https://podacie.pl/assets/og-image.png">
   <meta name="twitter:image:alt" content="podacie.pl — aplikacja do pilnowania terminów ważności jedzenia w lodówce">
 
-  <link rel="stylesheet" href="/css/style.css?v=6">
+  <link rel="stylesheet" href="/css/style.css?v=9">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Przejdź do listy produktów</a>
@@ -60,7 +60,7 @@
         <span class="brand-wordmark"><span class="brand-po">po</span><span class="brand-dacie">dacie.pl</span></span>
       </a>
       <div class="header-actions">
-        <span id="saved-header-pill" class="saved-badge" title="Szacowana oszczędność (~12 zł / uratowany produkt)">
+        <span id="saved-header-pill" class="saved-badge" title="Liczba produktów uratowanych przed wyrzuceniem">
           <span aria-hidden="true">🎉</span>
           <span id="saved-header-text">Uratowano: 0</span>
         </span>
@@ -98,14 +98,14 @@
   <section class="hero-strip" aria-label="Status Twojej kuchni">
     <div class="container hero-inner">
       <div class="hero-copy">
-        <span class="hero-eyebrow" id="hero-rank-badge">🥗 Młody Oszczędzacz</span>
+        <span class="hero-eyebrow" id="hero-rank-badge">🥗 Młody Oszczędzacz • Poz. 1</span>
         <h1 class="hero-title" id="hero-headline">Zero wyrzuconego jedzenia</h1>
         <p class="hero-subtitle" id="hero-subline">Wpisz lub podyktuj produkty ciągiem, a resztę ułożymy automatycznie.</p>
       </div>
       <div class="hero-stats-grid">
         <div class="hero-stat-box hero-stat-saved">
-          <span class="hero-stat-val" id="hero-saved-pln">0 zł</span>
-          <span class="hero-stat-lbl">Zaoszczędzone</span>
+          <span class="hero-stat-val" id="hero-next-level">60 XP</span>
+          <span class="hero-stat-lbl" id="hero-next-level-label">Do: Łowca Okazji</span>
         </div>
         <div class="hero-stat-box hero-stat-urgent">
           <span class="hero-stat-val" id="hero-urgent-count">0</span>
@@ -151,6 +151,7 @@
           </div>
 
           <div id="live-preview" class="live-preview" hidden aria-live="polite"></div>
+          <div id="ai-parse-note" class="ai-parse-note" hidden aria-live="polite"></div>
           <p id="input-guidance" class="input-guidance" hidden role="alert"></p>
 
           <!-- Kolorowe, równe pigułki szybkich dat -->
@@ -170,26 +171,59 @@
             </label>
           </div>
 
-          <button type="submit" id="add-submit-btn" class="btn btn-primary btn-block btn-submit-compact">
-            <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14"></path>
-            </svg>
-            <span>Dodaj do listy</span>
-          </button>
+          <div class="add-actions-row">
+            <button type="submit" id="add-submit-btn" class="btn btn-primary btn-submit-compact">
+              <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14"></path>
+              </svg>
+              <span>Dodaj do listy</span>
+            </button>
+            <button type="button" id="btn-ai-parse" class="btn btn-ai btn-submit-compact" title="Rozpoznaj potoczną mowę, tagi Otwarte/Zamrożone i daty przez AI">
+              <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"></path>
+              </svg>
+              <span>Rozumiej AI</span>
+            </button>
+          </div>
         </form>
       </section>
 
-      <!-- Karta oszczędności z paskiem postępu poziomu kuchni -->
-      <section class="surface-card kitchen-score-card" aria-label="Postęp oszczędzania">
+      <!-- Karta poziomu ratowania żywności (XP, skuteczność, oszczędność, Plan AI) -->
+      <section class="surface-card kitchen-score-card" aria-label="Level ratowania żywności">
         <div class="score-row">
           <div class="score-icon" aria-hidden="true">🏆</div>
           <div class="score-text">
-            <strong id="score-headline">0 uratowanych produktów</strong>
-            <span id="score-subline">Uratuj jeszcze 5 produktów do kolejnej rangi!</span>
+            <strong id="score-headline">Poziom 1 • 0 XP</strong>
+            <span id="score-subline">Jeszcze 60 XP do poziomu: Łowca Okazji</span>
           </div>
         </div>
         <div class="level-track" aria-hidden="true">
           <div id="level-progress-fill" class="level-fill fresh-w-1"></div>
+        </div>
+        <div class="rescue-mini-stats">
+          <div class="rescue-stat-chip">
+            <span class="rescue-stat-val" id="rescue-rate-val">100%</span>
+            <span class="rescue-stat-lbl">Skuteczność</span>
+          </div>
+          <div class="rescue-stat-chip">
+            <span class="rescue-stat-val" id="rescue-streak-val">0 dni</span>
+            <span class="rescue-stat-lbl">Seria</span>
+          </div>
+          <div class="rescue-stat-chip">
+            <span class="rescue-stat-val" id="rescue-saved-pln-val">0 zł</span>
+            <span class="rescue-stat-lbl" id="rescue-co2-lbl">0 kg CO₂</span>
+          </div>
+        </div>
+        <div class="coach-trigger-row">
+          <button type="button" id="btn-ai-coach" class="btn btn-secondary btn-sm btn-block">
+            <span aria-hidden="true">✨</span>
+            <span>Plan ratunkowy AI na dziś</span>
+          </button>
+        </div>
+        <div id="ai-coach-box" class="ai-coach-box" hidden aria-live="polite">
+          <p id="ai-coach-summary" class="ai-coach-summary"></p>
+          <p id="ai-coach-tip" class="ai-coach-tip"></p>
+          <button type="button" id="ai-coach-action-btn" class="btn btn-primary btn-sm" hidden></button>
         </div>
       </section>
 
@@ -294,6 +328,17 @@
             placeholder="Szukaj w lodówce…"
             autocomplete="off"
           >
+        </div>
+
+        <div id="ai-chef-strip" class="ai-chef-strip" hidden>
+          <div class="ai-chef-strip-copy">
+            <strong>Szef Kuchni Zero Waste</strong>
+            <span>Pomysły na szybki obiad z pilnych produktów</span>
+          </div>
+          <button type="button" id="btn-ai-chef" class="btn btn-ai btn-sm">
+            <span aria-hidden="true">🍳</span>
+            <span>Co ugotować?</span>
+          </button>
         </div>
 
         <div id="priority-section" class="priority-box" hidden>
@@ -482,7 +527,29 @@
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js?v=6"></script>
+  <!-- Modal / Bottom Sheet: Szef Kuchni AI Zero Waste -->
+  <dialog id="ai-chef-dialog" class="modal-dialog modal-dialog-wide" closedby="any" aria-labelledby="ai-chef-title">
+    <div class="modal-card">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="ai-dialog-head">
+        <h2 id="ai-chef-title" class="modal-title">🍳 Szef Kuchni Zero Waste</h2>
+        <span id="ai-chef-mode-pill" class="ai-mode-pill">AI</span>
+      </div>
+      <p id="ai-chef-headline" class="modal-desc"></p>
+      <div id="ai-chef-loading" class="ai-loading-box" hidden>
+        <span class="ai-spinner" aria-hidden="true"></span>
+        <span>Dobieram przepisy pod Twoje pilne produkty…</span>
+      </div>
+      <div id="ai-chef-storage-tip" class="ai-storage-tip" hidden></div>
+      <div id="ai-chef-recipes" class="ai-recipes-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="ai-chef-refresh-btn" class="btn btn-secondary">Inne pomysły</button>
+        <button type="button" id="ai-chef-close-btn" class="btn btn-primary" autofocus>Zamknij</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/js/app.js?v=9"></script>
   <!-- Cloudflare Web Analytics --><script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "209c3c25d3b94ba386d7ab4ffce0e300"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

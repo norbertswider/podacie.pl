@@ -1,13 +1,15 @@
-const CACHE_NAME = 'podacie-v6';
+const CACHE_NAME = 'podacie-v9';
 
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/css/style.css?v=6',
-  '/js/app.js?v=6',
+  '/css/style.css?v=9',
+  '/js/app.js?v=9',
+  '/js/ai-client.js',
   '/js/normalizer.js',
   '/js/parser.js',
+  '/js/products-db.js',
   '/js/storage.js',
   '/js/ics.js',
   '/js/share.js',
@@ -80,7 +82,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/cdn-cgi/')) return;
+  if (url.pathname.startsWith('/cdn-cgi/') || url.pathname.startsWith('/api/')) return;
 
   event.respondWith(networkFirstWithTimeout(request));
 });
