@@ -8,9 +8,6 @@ import { foldPolish } from './normalizer.js';
 import { addDays, getLocalToday, getProductStatus, parseBatchInput, toIsoDate } from './parser.js';
 
 const AI_SESSION_KEY = 'podacie_ai_session_v1';
-const PIN_PBKDF2_SALT = 'podacie-pl-pin-salt-2026-v1';
-const PIN_PBKDF2_ITERATIONS = 100000;
-const PIN_PBKDF2_HEX = 'a40082202ad9cfc90bf392191abeb9494a8e64c9ba092a4e48b51eb1e0c22c22';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 let memoryAiSession = null;
@@ -68,41 +65,8 @@ export function lockAi() {
   writeAiSession(null);
 }
 
-async function verifyPinLocallyPbkdf2(pin) {
-  if (typeof crypto === 'undefined' || !crypto.subtle) return false;
-  try {
-    const enc = new TextEncoder();
-    const keyMaterial = await crypto.subtle.importKey(
-      'raw',
-      enc.encode(pin.trim()),
-      { name: 'PBKDF2' },
-      false,
-      ['deriveBits']
-    );
-    const bits = await crypto.subtle.deriveBits(
-      {
-        name: 'PBKDF2',
-        salt: enc.encode(PIN_PBKDF2_SALT),
-        iterations: PIN_PBKDF2_ITERATIONS,
-        hash: 'SHA-256',
-      },
-      keyMaterial,
-      256
-    );
-    const hex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
-    if (hex.length !== PIN_PBKDF2_HEX.length) return false;
-    let diff = 0;
-    for (let i = 0; i < hex.length; i += 1) {
-      diff |= hex.charCodeAt(i) ^ PIN_PBKDF2_HEX.charCodeAt(i);
-    }
-    return diff === 0;
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Odblokowuje funkcje AI kodem PIN (weryfikacja na `/api/ai` + zaszyfrowany PBKDF2 fallback offline).
+ * Odblokowuje funkcje AI kodem PIN przez serwerowy punkt `/api/ai`.
  * @param {string} rawPin
  * @returns {Promise<{ ok: boolean, mode?: string, error?: string }>}
  */
@@ -112,44 +76,31 @@ export async function unlockAiWithPin(rawPin) {
     return { ok: false, error: 'Wpisz kod PIN.' };
   }
 
-  const canTryServer = typeof navigator === 'undefined' || navigator.onLine !== false;
-  if (canTryServer) {
-    try {
-      const res = await fetch('/api/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'unlock', pin }),
+  try {
+    const res = await fetch('/api/ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'unlock', pin }),
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && body.ok && body.token) {
+      writeAiSession({
+        unlocked: true,
+        token: body.token,
+        expiresAt: Number(body.expiresAt) || Date.now() + SESSION_TTL_MS,
       });
-      const body = await res.json().catch(() => null);
-      if (res.ok && body && body.ok && body.token) {
-        writeAiSession({
-          unlocked: true,
-          token: body.token,
-          expiresAt: Number(body.expiresAt) || Date.now() + SESSION_TTL_MS,
-        });
-        return { ok: true, mode: 'cloud' };
-      }
-      if (res.status === 401 || res.status === 429) {
-        return {
-          ok: false,
-          error: (body && body.error) || 'Nieprawidłowy kod PIN.',
-        };
-      }
-    } catch {
-      // Brak endpointu serwerowego / tryb statyczny — przechodzimy do weryfikacji lokalnej PBKDF2
+      return { ok: true, mode: 'cloud' };
     }
+    return {
+      ok: false,
+      error: (body && body.error) || 'Nieprawidłowy kod PIN.',
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Weryfikacja PIN wymaga połączenia z serwerem /api/ai.',
+    };
   }
-
-  const localValid = await verifyPinLocallyPbkdf2(pin);
-  if (!localValid) {
-    return { ok: false, error: 'Nieprawidłowy kod PIN.' };
-  }
-  writeAiSession({
-    unlocked: true,
-    token: '',
-    expiresAt: Date.now() + SESSION_TTL_MS,
-  });
-  return { ok: true, mode: 'local' };
 }
 
 const LOCAL_RECIPE_TEMPLATES = [

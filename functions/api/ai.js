@@ -23,9 +23,6 @@ const RATE_LIMIT_MAX_REQUESTS = 24;
 const UNLOCK_WINDOW_SEC = 900;
 const UNLOCK_MAX_FAILURES = 5;
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const PIN_PBKDF2_SALT = 'podacie-pl-pin-salt-2026-v1';
-const PIN_PBKDF2_ITERATIONS = 100000;
-const DEFAULT_PIN_PBKDF2_HEX = 'a40082202ad9cfc90bf392191abeb9494a8e64c9ba092a4e48b51eb1e0c22c22';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
 
@@ -519,43 +516,18 @@ function timingSafeEqualStr(a, b) {
   return diff === 0;
 }
 
-async function derivePinHex(pin) {
-  const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(pin),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveBits']
-  );
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: 'PBKDF2',
-      salt: enc.encode(PIN_PBKDF2_SALT),
-      iterations: PIN_PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    256
-  );
-  return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 /**
- * Weryfikuje kod PIN: najpierw sprawdza sekret `env.AI_ACCESS_PIN` (jeśli ustawiony w Cloudflare),
- * a w przeciwnym razie porównuje zaszyfrowany skrót PBKDF2-SHA256.
+ * Weryfikuje kod PIN względem sekretu `env.AI_ACCESS_PIN` (fail-closed gdy brak sekretu).
  * @param {string} pin
  * @param {object} env
  * @returns {Promise<boolean>}
  */
 export async function verifyAccessPin(pin, env) {
   if (typeof pin !== 'string' || !pin.trim()) return false;
-  const trimmed = pin.trim();
-  if (env && typeof env.AI_ACCESS_PIN === 'string' && env.AI_ACCESS_PIN.trim()) {
-    return timingSafeEqualStr(trimmed, env.AI_ACCESS_PIN.trim());
+  if (!env || typeof env.AI_ACCESS_PIN !== 'string' || !env.AI_ACCESS_PIN.trim()) {
+    return false;
   }
-  const derivedHex = await derivePinHex(trimmed);
-  return timingSafeEqualStr(derivedHex, DEFAULT_PIN_PBKDF2_HEX);
+  return timingSafeEqualStr(pin.trim(), env.AI_ACCESS_PIN.trim());
 }
 
 function getSigningSecret(env) {
@@ -568,7 +540,7 @@ function getSigningSecret(env) {
   if (env && typeof env.AI_ACCESS_PIN === 'string' && env.AI_ACCESS_PIN.trim()) {
     return `pin-sess:${env.AI_ACCESS_PIN.trim()}`;
   }
-  return `podacie-sess:${DEFAULT_PIN_PBKDF2_HEX}`;
+  throw new Error('Brak skonfigurowanego sekretu sesji AI (AI_SESSION_SECRET).');
 }
 
 function toBase64Url(bytes) {
@@ -741,6 +713,13 @@ export async function onRequestPost(context) {
 
   // Bramka odblokowania PIN-em
   if (validated.data.action === 'unlock') {
+    if (!env || typeof env.AI_ACCESS_PIN !== 'string' || !env.AI_ACCESS_PIN.trim()) {
+      return jsonResponse(
+        { ok: false, code: 'AI_PIN_NOT_CONFIGURED', error: 'Kod PIN nie jest skonfigurowany w Cloudflare Secrets.' },
+        503
+      );
+    }
+
     const pinRate = await checkUnlockFailureLimit(request, false);
     if (!pinRate.allowed) {
       return jsonResponse(
@@ -765,13 +744,11 @@ export async function onRequestPost(context) {
     });
   }
 
-  // Weryfikacja tokenu sesji lub PIN-u przed wywołaniem jakiegokolwiek modelu AI
+  // Weryfikacja wyłącznie podpisanego tokenu sesyjnego (brak obejścia limitu prób przez X-AI-Pin)
   const headerToken = request.headers.get('X-AI-Token') || '';
-  const headerPin = request.headers.get('X-AI-Pin') || '';
   const hasValidToken = headerToken ? await verifyAiToken(headerToken, env) : false;
-  const hasValidPin = !hasValidToken && headerPin ? await verifyAccessPin(headerPin, env) : false;
 
-  if (!hasValidToken && !hasValidPin) {
+  if (!hasValidToken) {
     return jsonResponse(
       {
         ok: false,

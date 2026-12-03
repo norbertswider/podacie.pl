@@ -120,15 +120,30 @@ test('AI endpoint: wymaga PIN/tokenu HMAC (401), zwraca 403/503 bez sekretów i 
   const unlockJson = await okUnlockRes.json();
   assert.ok(typeof unlockJson.token === 'string' && unlockJson.token.includes('.'));
 
+  // Brak sekretu sesji nie pozwala wystawić tokenu (fail-closed)
+  await assert.rejects(() => issueAiToken({}));
+
+  // Nagłówek X-AI-Pin nie omija bramki tokenu (401)
+  const pinHeaderRes = await onRequestPost({
+    request: new Request('https://podacie.pl/api/ai', {
+      method: 'POST',
+      headers: { Origin: 'https://podacie.pl', 'X-AI-Pin': 'test-pin-42' },
+      body: JSON.stringify({ action: 'parse', todayIso: '2026-12-02', text: 'chleb jutro' }),
+    }),
+    env: { AI_ACCESS_PIN: 'test-pin-42', GEMINI_API_KEY: 'dummy-test-key' },
+  });
+  assert.equal(pinHeaderRes.status, 401);
+
   // Z poprawnym tokenem, ale bez klucza AI -> 503
-  const { token: noKeyToken } = await issueAiToken({});
+  const sessionEnv = { AI_SESSION_SECRET: 'test-session-secret-0123456789abcdef' };
+  const { token: noKeyToken } = await issueAiToken(sessionEnv);
   const unconfiguredRes = await onRequestPost({
     request: new Request('https://podacie.pl/api/ai', {
       method: 'POST',
       headers: { Origin: 'https://podacie.pl', 'X-AI-Token': noKeyToken },
       body: JSON.stringify({ action: 'parse', todayIso: '2026-12-02', text: 'chleb jutro' }),
     }),
-    env: {},
+    env: sessionEnv,
   });
   assert.equal(unconfiguredRes.status, 503);
 
