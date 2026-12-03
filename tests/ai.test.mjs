@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 
 import {
   isAllowedRequestOrigin,
+  issueAiToken,
   onRequestGet,
   onRequestPost,
   sanitizeAiOutput,
   validateAiRequestPayload,
+  verifyAccessPin,
 } from '../functions/api/ai.js';
 import { getRescueSummary } from '../js/storage.js';
 import { buildLocalCoachTip, buildLocalRecipes } from '../js/ai-client.js';
@@ -62,7 +64,7 @@ test('AI output sanitization: waliduje daty kalendarzowe i usuwa tagi HTML z odp
   assert.equal(parsedClean.note.includes('<'), false);
 });
 
-test('AI endpoint: zwraca bezpieczne 403/503 bez sekretów i obsługuje odpowiedź Gemini Interactions', async () => {
+test('AI endpoint: wymaga PIN/tokenu HMAC (401), zwraca 403/503 bez sekretów i obsługuje Gemini', async () => {
   const forbiddenRes = await onRequestPost({
     request: new Request('https://podacie.pl/api/ai', {
       method: 'POST',
@@ -80,11 +82,50 @@ test('AI endpoint: zwraca bezpieczne 403/503 bez sekretów i obsługuje odpowied
   assert.equal(healthRes.status, 200);
   const healthJson = await healthRes.json();
   assert.equal(healthJson.configured, false);
+  assert.equal(healthJson.requiresPin, true);
 
-  const unconfiguredRes = await onRequestPost({
+  // Bez tokenu lub PIN-u endpoint zwraca 401 AI_LOCKED
+  const lockedRes = await onRequestPost({
     request: new Request('https://podacie.pl/api/ai', {
       method: 'POST',
       headers: { Origin: 'https://podacie.pl' },
+      body: JSON.stringify({ action: 'parse', todayIso: '2026-12-02', text: 'chleb jutro' }),
+    }),
+    env: { GEMINI_API_KEY: 'dummy-test-key' },
+  });
+  assert.equal(lockedRes.status, 401);
+
+  // Błędny PIN odrzucony (401)
+  assert.equal(await verifyAccessPin('0000', {}), false);
+  const badUnlockRes = await onRequestPost({
+    request: new Request('https://podacie.pl/api/ai', {
+      method: 'POST',
+      headers: { Origin: 'https://podacie.pl' },
+      body: JSON.stringify({ action: 'unlock', pin: '0000' }),
+    }),
+    env: { AI_ACCESS_PIN: 'test-pin-42' },
+  });
+  assert.equal(badUnlockRes.status, 401);
+
+  // Poprawny PIN wydaje podpisany token HMAC
+  const okUnlockRes = await onRequestPost({
+    request: new Request('https://podacie.pl/api/ai', {
+      method: 'POST',
+      headers: { Origin: 'https://podacie.pl' },
+      body: JSON.stringify({ action: 'unlock', pin: 'test-pin-42' }),
+    }),
+    env: { AI_ACCESS_PIN: 'test-pin-42', GEMINI_API_KEY: 'dummy-test-key' },
+  });
+  assert.equal(okUnlockRes.status, 200);
+  const unlockJson = await okUnlockRes.json();
+  assert.ok(typeof unlockJson.token === 'string' && unlockJson.token.includes('.'));
+
+  // Z poprawnym tokenem, ale bez klucza AI -> 503
+  const { token: noKeyToken } = await issueAiToken({});
+  const unconfiguredRes = await onRequestPost({
+    request: new Request('https://podacie.pl/api/ai', {
+      method: 'POST',
+      headers: { Origin: 'https://podacie.pl', 'X-AI-Token': noKeyToken },
       body: JSON.stringify({ action: 'parse', todayIso: '2026-12-02', text: 'chleb jutro' }),
     }),
     env: {},
@@ -117,10 +158,10 @@ test('AI endpoint: zwraca bezpieczne 403/503 bez sekretów i obsługuje odpowied
     const okRes = await onRequestPost({
       request: new Request('https://podacie.pl/api/ai', {
         method: 'POST',
-        headers: { Origin: 'https://podacie.pl' },
+        headers: { Origin: 'https://podacie.pl', 'X-AI-Token': unlockJson.token },
         body: JSON.stringify({ action: 'parse', todayIso: '2026-12-02', text: 'chlebek na jutro' }),
       }),
-      env: { GEMINI_API_KEY: 'dummy-test-key' },
+      env: { AI_ACCESS_PIN: 'test-pin-42', GEMINI_API_KEY: 'dummy-test-key' },
     });
     assert.equal(okRes.status, 200);
     const body = await okRes.json();

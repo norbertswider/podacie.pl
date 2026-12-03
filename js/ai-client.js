@@ -7,6 +7,151 @@
 import { foldPolish } from './normalizer.js';
 import { addDays, getLocalToday, getProductStatus, parseBatchInput, toIsoDate } from './parser.js';
 
+const AI_SESSION_KEY = 'podacie_ai_session_v1';
+const PIN_PBKDF2_SALT = 'podacie-pl-pin-salt-2026-v1';
+const PIN_PBKDF2_ITERATIONS = 100000;
+const PIN_PBKDF2_HEX = 'a40082202ad9cfc90bf392191abeb9494a8e64c9ba092a4e48b51eb1e0c22c22';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+let memoryAiSession = null;
+
+function readAiSession() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return memoryAiSession;
+    }
+    const raw = window.localStorage.getItem(AI_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.unlocked !== true || Number(parsed.expiresAt) <= Date.now()) {
+      window.localStorage.removeItem(AI_SESSION_KEY);
+      return null;
+    }
+    const clean = {
+      unlocked: true,
+      token: typeof parsed.token === 'string' ? parsed.token : '',
+      expiresAt: Number(parsed.expiresAt),
+    };
+    memoryAiSession = clean;
+    return clean;
+  } catch {
+    return memoryAiSession;
+  }
+}
+
+function writeAiSession(session) {
+  memoryAiSession = session;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (session) {
+        window.localStorage.setItem(AI_SESSION_KEY, JSON.stringify(session));
+      } else {
+        window.localStorage.removeItem(AI_SESSION_KEY);
+      }
+    }
+  } catch {
+    // Tryb pamięci RAM
+  }
+}
+
+export function isAiUnlocked() {
+  const s = readAiSession();
+  return Boolean(s && s.unlocked && s.expiresAt > Date.now());
+}
+
+export function getAiToken() {
+  const s = readAiSession();
+  return s && s.token ? s.token : '';
+}
+
+export function lockAi() {
+  writeAiSession(null);
+}
+
+async function verifyPinLocallyPbkdf2(pin) {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return false;
+  try {
+    const enc = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(pin.trim()),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: enc.encode(PIN_PBKDF2_SALT),
+        iterations: PIN_PBKDF2_ITERATIONS,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      256
+    );
+    const hex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
+    if (hex.length !== PIN_PBKDF2_HEX.length) return false;
+    let diff = 0;
+    for (let i = 0; i < hex.length; i += 1) {
+      diff |= hex.charCodeAt(i) ^ PIN_PBKDF2_HEX.charCodeAt(i);
+    }
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Odblokowuje funkcje AI kodem PIN (weryfikacja na `/api/ai` + zaszyfrowany PBKDF2 fallback offline).
+ * @param {string} rawPin
+ * @returns {Promise<{ ok: boolean, mode?: string, error?: string }>}
+ */
+export async function unlockAiWithPin(rawPin) {
+  const pin = typeof rawPin === 'string' ? rawPin.trim() : '';
+  if (!pin) {
+    return { ok: false, error: 'Wpisz kod PIN.' };
+  }
+
+  const canTryServer = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (canTryServer) {
+    try {
+      const res = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unlock', pin }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body && body.ok && body.token) {
+        writeAiSession({
+          unlocked: true,
+          token: body.token,
+          expiresAt: Number(body.expiresAt) || Date.now() + SESSION_TTL_MS,
+        });
+        return { ok: true, mode: 'cloud' };
+      }
+      if (res.status === 401 || res.status === 429) {
+        return {
+          ok: false,
+          error: (body && body.error) || 'Nieprawidłowy kod PIN.',
+        };
+      }
+    } catch {
+      // Brak endpointu serwerowego / tryb statyczny — przechodzimy do weryfikacji lokalnej PBKDF2
+    }
+  }
+
+  const localValid = await verifyPinLocallyPbkdf2(pin);
+  if (!localValid) {
+    return { ok: false, error: 'Nieprawidłowy kod PIN.' };
+  }
+  writeAiSession({
+    unlocked: true,
+    token: '',
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  });
+  return { ok: true, mode: 'local' };
+}
+
 const LOCAL_RECIPE_TEMPLATES = [
   {
     title: 'Szybkie tosty / zapiekanki z patelni',
@@ -107,6 +252,9 @@ function serializeFridgeContext(products) {
  * Wysyła żądanie do `/api/ai`. Zwraca `{ ok, source: 'cloud' | 'local', code?, data?, error? }`.
  */
 async function callCloudAi(payload) {
+  if (!isAiUnlocked()) {
+    return { ok: false, code: 'AI_LOCKED', error: 'Funkcje AI są wyłączone.' };
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { ok: false, code: 'OFFLINE', error: 'Jesteś offline — włączam szybki tryb lokalny.' };
   }
@@ -115,15 +263,22 @@ async function callCloudAi(payload) {
   const timer = setTimeout(() => controller.abort(), 14500);
 
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = getAiToken();
+    if (token) headers['X-AI-Token'] = token;
+
     const response = await fetch('/api/ai', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
 
     const body = await response.json().catch(() => null);
     if (!response.ok || !body || !body.ok) {
+      if (response.status === 401 && body && body.code === 'AI_LOCKED') {
+        lockAi();
+      }
       return {
         ok: false,
         code: (body && body.code) || `HTTP_${response.status}`,

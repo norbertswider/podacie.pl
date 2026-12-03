@@ -38,7 +38,7 @@
   <meta name="twitter:image" content="https://podacie.pl/assets/og-image.png">
   <meta name="twitter:image:alt" content="podacie.pl — aplikacja do pilnowania terminów ważności jedzenia w lodówce">
 
-  <link rel="stylesheet" href="/css/style.css?v=9">
+  <link rel="stylesheet" href="/css/style.css?v=10">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Przejdź do listy produktów</a>
@@ -178,7 +178,7 @@
               </svg>
               <span>Dodaj do listy</span>
             </button>
-            <button type="button" id="btn-ai-parse" class="btn btn-ai btn-submit-compact" title="Rozpoznaj potoczną mowę, tagi Otwarte/Zamrożone i daty przez AI">
+            <button type="button" id="btn-ai-parse" class="btn btn-ai btn-submit-compact" hidden title="Rozpoznaj potoczną mowę, tagi Otwarte/Zamrożone i daty przez AI">
               <svg class="ui-icon ui-icon-sm" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"></path>
               </svg>
@@ -214,16 +214,18 @@
             <span class="rescue-stat-lbl" id="rescue-co2-lbl">0 kg CO₂</span>
           </div>
         </div>
-        <div class="coach-trigger-row">
-          <button type="button" id="btn-ai-coach" class="btn btn-secondary btn-sm btn-block">
-            <span aria-hidden="true">✨</span>
-            <span>Plan ratunkowy AI na dziś</span>
-          </button>
-        </div>
-        <div id="ai-coach-box" class="ai-coach-box" hidden aria-live="polite">
-          <p id="ai-coach-summary" class="ai-coach-summary"></p>
-          <p id="ai-coach-tip" class="ai-coach-tip"></p>
-          <button type="button" id="ai-coach-action-btn" class="btn btn-primary btn-sm" hidden></button>
+        <div id="ai-coach-section" hidden>
+          <div class="coach-trigger-row">
+            <button type="button" id="btn-ai-coach" class="btn btn-secondary btn-sm btn-block">
+              <span aria-hidden="true">✨</span>
+              <span>Plan ratunkowy AI na dziś</span>
+            </button>
+          </div>
+          <div id="ai-coach-box" class="ai-coach-box" hidden aria-live="polite">
+            <p id="ai-coach-summary" class="ai-coach-summary"></p>
+            <p id="ai-coach-tip" class="ai-coach-tip"></p>
+            <button type="button" id="ai-coach-action-btn" class="btn btn-primary btn-sm" hidden></button>
+          </div>
         </div>
       </section>
 
@@ -549,7 +551,41 @@
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js?v=9"></script>
+  <!-- Dyskretny przycisk w rogu do włączenia AI po podaniu kodu PIN -->
+  <button type="button" id="btn-ai-corner" class="ai-corner-btn" aria-label="Włącz funkcje AI kodem PIN" title="Włącz funkcje AI">
+    <span aria-hidden="true">🔒</span>
+    <span id="ai-corner-label">Włącz AI</span>
+  </button>
+
+  <!-- Modal / Bottom Sheet: Odblokowanie AI kodem PIN -->
+  <dialog id="ai-unlock-dialog" class="modal-dialog" closedby="any" aria-labelledby="ai-unlock-title">
+    <form id="ai-unlock-form" class="modal-card" method="dialog" novalidate>
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <h2 id="ai-unlock-title" class="modal-title">🔒 Odblokuj funkcje AI</h2>
+      <p class="modal-desc">Wpisz prywatny kod PIN, aby włączyć asystenta mowy, Szefa Kuchni i plan ratunkowy AI.</p>
+      <div class="modal-field">
+        <label for="ai-pin-input" class="modal-label">Kod PIN</label>
+        <input
+          type="password"
+          id="ai-pin-input"
+          class="modal-input"
+          inputmode="numeric"
+          autocomplete="off"
+          maxlength="12"
+          placeholder="••••"
+          required
+          autofocus
+        >
+      </div>
+      <p id="ai-unlock-error" class="modal-error" hidden role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" id="ai-unlock-cancel-btn" class="btn btn-secondary">Anuluj</button>
+        <button type="submit" id="ai-unlock-submit-btn" class="btn btn-ai">Odblokuj AI</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/js/app.js?v=10"></script>
   <!-- Cloudflare Web Analytics --><script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "209c3c25d3b94ba386d7ab4ffce0e300"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

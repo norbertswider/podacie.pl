@@ -39,7 +39,10 @@ import {
 import {
   generateRescueCoachTip,
   generateRescueRecipes,
+  isAiUnlocked,
+  lockAi,
   parseWithAi,
+  unlockAiWithPin,
 } from './ai-client.js';
 import { buildIcsCalendar } from './ics.js';
 import { HASH_PREFIX, decodeShareHash, encodeShareHash } from './share.js';
@@ -102,11 +105,21 @@ const els = {
   rescueStreakVal: document.getElementById('rescue-streak-val'),
   rescueSavedPlnVal: document.getElementById('rescue-saved-pln-val'),
   rescueCo2Lbl: document.getElementById('rescue-co2-lbl'),
+  aiCoachSection: document.getElementById('ai-coach-section'),
   btnAiCoach: document.getElementById('btn-ai-coach'),
   aiCoachBox: document.getElementById('ai-coach-box'),
   aiCoachSummary: document.getElementById('ai-coach-summary'),
   aiCoachTip: document.getElementById('ai-coach-tip'),
   aiCoachActionBtn: document.getElementById('ai-coach-action-btn'),
+
+  btnAiCorner: document.getElementById('btn-ai-corner'),
+  aiCornerLabel: document.getElementById('ai-corner-label'),
+  aiUnlockDialog: document.getElementById('ai-unlock-dialog'),
+  aiUnlockForm: document.getElementById('ai-unlock-form'),
+  aiPinInput: document.getElementById('ai-pin-input'),
+  aiUnlockError: document.getElementById('ai-unlock-error'),
+  aiUnlockCancelBtn: document.getElementById('ai-unlock-cancel-btn'),
+  aiUnlockSubmitBtn: document.getElementById('ai-unlock-submit-btn'),
 
   aiChefStrip: document.getElementById('ai-chef-strip'),
   btnAiChef: document.getElementById('btn-ai-chef'),
@@ -252,7 +265,9 @@ function renderStats(urgentCount = 0) {
   } else if (urgentCount > 0) {
     els.heroHeadline.textContent =
       urgentCount === 1 ? 'Masz 1 pilny produkt do zjedzenia!' : `Masz ${urgentCount} pilne produkty na dziś/jutro!`;
-    els.heroSubline.textContent = 'Kliknij kółko po zjedzeniu (+25 XP) albo zapytaj AI co z tego ugotować.';
+    els.heroSubline.textContent = isAiUnlocked()
+      ? 'Kliknij kółko po zjedzeniu (+25 XP) albo zapytaj AI co z tego ugotować.'
+      : 'Kliknij kółko po zjedzeniu (+25 XP) albo zamroź na +30 dni jednym ruchem.';
   } else {
     els.heroHeadline.textContent = 'Twoja lodówka lśni świeżością!';
     els.heroSubline.textContent = 'Wszystkie produkty mają bezpieczny zapas czasu.';
@@ -1033,7 +1048,7 @@ function renderList() {
   els.btnClearExpired.hidden = expiredCount === 0;
   els.filterBar.hidden = sorted.length < 4;
   if (els.aiChefStrip) {
-    els.aiChefStrip.hidden = sorted.length === 0;
+    els.aiChefStrip.hidden = sorted.length === 0 || !isAiUnlocked();
   }
   updateExportButtonsState();
 
@@ -1965,6 +1980,95 @@ function initInstallBanner() {
   });
 }
 
+function syncAiAccessUi() {
+  const unlocked = isAiUnlocked();
+
+  if (els.btnAiParse) els.btnAiParse.hidden = !unlocked;
+  if (els.aiCoachSection) els.aiCoachSection.hidden = !unlocked;
+  if (!unlocked) {
+    if (els.aiParseNote) {
+      els.aiParseNote.hidden = true;
+      els.aiParseNote.textContent = '';
+    }
+    if (els.aiCoachBox) els.aiCoachBox.hidden = true;
+  }
+  if (els.aiChefStrip) {
+    els.aiChefStrip.hidden = !unlocked || products.length === 0;
+  }
+  if (els.btnAiCorner) {
+    els.btnAiCorner.classList.toggle('is-unlocked', unlocked);
+    els.btnAiCorner.title = unlocked ? 'AI aktywne (kliknij, aby wyłączyć)' : 'Włącz funkcje AI kodem PIN';
+    els.btnAiCorner.setAttribute(
+      'aria-label',
+      unlocked ? 'AI aktywne — kliknij, aby wyłączyć' : 'Włącz funkcje AI kodem PIN'
+    );
+    const iconSpan = els.btnAiCorner.firstElementChild;
+    if (iconSpan) iconSpan.textContent = unlocked ? '✨' : '🔒';
+  }
+  if (els.aiCornerLabel) {
+    els.aiCornerLabel.textContent = unlocked ? 'AI ON' : 'Włącz AI';
+  }
+}
+
+function handleCornerAiClick() {
+  if (isAiUnlocked()) {
+    lockAi();
+    syncAiAccessUi();
+    renderList();
+    showToast('Funkcje AI zostały wyłączone.');
+    return;
+  }
+  if (els.aiPinInput) els.aiPinInput.value = '';
+  if (els.aiUnlockError) {
+    els.aiUnlockError.hidden = true;
+    els.aiUnlockError.textContent = '';
+  }
+  openDialog(els.aiUnlockDialog);
+  if (els.aiPinInput) els.aiPinInput.focus();
+}
+
+async function handleAiUnlockSubmit(event) {
+  event.preventDefault();
+  if (!els.aiPinInput) return;
+  const pin = els.aiPinInput.value.trim();
+  if (!pin) {
+    if (els.aiUnlockError) {
+      els.aiUnlockError.textContent = 'Wpisz kod PIN.';
+      els.aiUnlockError.hidden = false;
+    }
+    els.aiPinInput.focus();
+    return;
+  }
+
+  if (els.aiUnlockSubmitBtn) els.aiUnlockSubmitBtn.disabled = true;
+  if (els.aiUnlockError) {
+    els.aiUnlockError.hidden = true;
+    els.aiUnlockError.textContent = '';
+  }
+
+  try {
+    const res = await unlockAiWithPin(pin);
+    if (!res.ok) {
+      if (els.aiUnlockError) {
+        els.aiUnlockError.textContent = res.error || 'Nieprawidłowy kod PIN.';
+        els.aiUnlockError.hidden = false;
+      }
+      els.aiPinInput.select();
+      els.aiPinInput.focus();
+      return;
+    }
+    els.aiPinInput.value = '';
+    closeDialog(els.aiUnlockDialog);
+    syncAiAccessUi();
+    renderList();
+    renderLivePreview();
+    launchFireworks(els.btnAiCorner);
+    showToast(res.mode === 'cloud' ? 'Odblokowano funkcje AI!' : 'Odblokowano AI (tryb lokalny).');
+  } finally {
+    if (els.aiUnlockSubmitBtn) els.aiUnlockSubmitBtn.disabled = false;
+  }
+}
+
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
@@ -1979,6 +2083,7 @@ function init() {
   shoppingList = loadShoppingList();
   applyTheme(prefs.theme);
   updateStatusBanner();
+  syncAiAccessUi();
   renderList();
   renderShoppingList();
   renderLivePreview();
@@ -1990,6 +2095,19 @@ function init() {
   checkIncomingShareHash();
 
   els.addForm.addEventListener('submit', handleAddSubmit);
+  if (els.btnAiCorner) els.btnAiCorner.addEventListener('click', handleCornerAiClick);
+  if (els.aiUnlockForm) els.aiUnlockForm.addEventListener('submit', handleAiUnlockSubmit);
+  if (els.aiUnlockCancelBtn) {
+    els.aiUnlockCancelBtn.addEventListener('click', () => closeDialog(els.aiUnlockDialog));
+  }
+  if (els.aiPinInput) {
+    els.aiPinInput.addEventListener('input', () => {
+      if (els.aiUnlockError) {
+        els.aiUnlockError.hidden = true;
+        els.aiUnlockError.textContent = '';
+      }
+    });
+  }
   if (els.btnAiParse) els.btnAiParse.addEventListener('click', handleAiParseClick);
   if (els.btnAiCoach) els.btnAiCoach.addEventListener('click', handleAiCoachClick);
   if (els.btnAiChef) els.btnAiChef.addEventListener('click', openAiChefDialog);

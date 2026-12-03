@@ -20,10 +20,16 @@ const MAX_PARSE_TEXT_CHARS = 1200;
 const MAX_PRODUCTS_CONTEXT = 40;
 const RATE_LIMIT_WINDOW_SEC = 600;
 const RATE_LIMIT_MAX_REQUESTS = 24;
+const UNLOCK_WINDOW_SEC = 900;
+const UNLOCK_MAX_FAILURES = 5;
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const PIN_PBKDF2_SALT = 'podacie-pl-pin-salt-2026-v1';
+const PIN_PBKDF2_ITERATIONS = 100000;
+const DEFAULT_PIN_PBKDF2_HEX = 'a40082202ad9cfc90bf392191abeb9494a8e64c9ba092a4e48b51eb1e0c22c22';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
 
-const ALLOWED_ACTIONS = new Set(['parse', 'recipes', 'coach']);
+const ALLOWED_ACTIONS = new Set(['unlock', 'parse', 'recipes', 'coach']);
 
 const RESPONSE_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -119,6 +125,14 @@ export function validateAiRequestPayload(body) {
   const action = typeof body.action === 'string' ? body.action.trim() : '';
   if (!ALLOWED_ACTIONS.has(action)) {
     return { ok: false, error: 'Nieobsługiwana akcja AI.' };
+  }
+
+  if (action === 'unlock') {
+    const pin = typeof body.pin === 'string' ? body.pin.trim().slice(0, 32) : '';
+    if (!pin) {
+      return { ok: false, error: 'Podaj kod PIN.' };
+    }
+    return { ok: true, data: { action, pin } };
   }
 
   const todayIso = isValidIsoDate(body.todayIso)
@@ -492,6 +506,170 @@ async function checkEdgeRateLimit(request) {
   }
 }
 
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i += 1) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+async function derivePinHex(pin) {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(pin),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: enc.encode(PIN_PBKDF2_SALT),
+      iterations: PIN_PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Weryfikuje kod PIN: najpierw sprawdza sekret `env.AI_ACCESS_PIN` (jeśli ustawiony w Cloudflare),
+ * a w przeciwnym razie porównuje zaszyfrowany skrót PBKDF2-SHA256.
+ * @param {string} pin
+ * @param {object} env
+ * @returns {Promise<boolean>}
+ */
+export async function verifyAccessPin(pin, env) {
+  if (typeof pin !== 'string' || !pin.trim()) return false;
+  const trimmed = pin.trim();
+  if (env && typeof env.AI_ACCESS_PIN === 'string' && env.AI_ACCESS_PIN.trim()) {
+    return timingSafeEqualStr(trimmed, env.AI_ACCESS_PIN.trim());
+  }
+  const derivedHex = await derivePinHex(trimmed);
+  return timingSafeEqualStr(derivedHex, DEFAULT_PIN_PBKDF2_HEX);
+}
+
+function getSigningSecret(env) {
+  if (env && typeof env.AI_SESSION_SECRET === 'string' && env.AI_SESSION_SECRET.trim()) {
+    return env.AI_SESSION_SECRET.trim();
+  }
+  if (env && typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
+    return `gemini-sess:${env.GEMINI_API_KEY.trim()}`;
+  }
+  if (env && typeof env.AI_ACCESS_PIN === 'string' && env.AI_ACCESS_PIN.trim()) {
+    return `pin-sess:${env.AI_ACCESS_PIN.trim()}`;
+  }
+  return `podacie-sess:${DEFAULT_PIN_PBKDF2_HEX}`;
+}
+
+function toBase64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(str) {
+  const norm = str.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function importHmacKey(secret) {
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+/**
+ * Wystawia podpisany token sesyjny AI (HMAC-SHA256, ważny 30 dni).
+ * @param {object} env
+ */
+export async function issueAiToken(env) {
+  const expiresAt = Date.now() + TOKEN_TTL_MS;
+  const nonceBytes = new Uint8Array(12);
+  crypto.getRandomValues(nonceBytes);
+  const payload = JSON.stringify({ exp: expiresAt, n: toBase64Url(nonceBytes) });
+  const payloadB64 = toBase64Url(new TextEncoder().encode(payload));
+  const key = await importHmacKey(getSigningSecret(env));
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payloadB64));
+  return {
+    token: `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`,
+    expiresAt,
+  };
+}
+
+/**
+ * Weryfikuje podpisany token sesyjny AI.
+ * @param {string} token
+ * @param {object} env
+ */
+export async function verifyAiToken(token, env) {
+  if (typeof token !== 'string' || !token.includes('.')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  try {
+    const key = await importHmacKey(getSigningSecret(env));
+    const sigBytes = fromBase64Url(parts[1]);
+    const validSig = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      new TextEncoder().encode(parts[0])
+    );
+    if (!validSig) return false;
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[0])));
+    return Boolean(payload && typeof payload.exp === 'number' && payload.exp > Date.now());
+  } catch {
+    return false;
+  }
+}
+
+async function checkUnlockFailureLimit(request, recordFailure = false) {
+  if (typeof caches === 'undefined' || !caches.default) {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  try {
+    const ip = request.headers.get('CF-Connecting-IP') || 'anonymous';
+    const bucket = Math.floor(Date.now() / (UNLOCK_WINDOW_SEC * 1000));
+    const cacheKey = new Request(`https://rate-limit.podacie.local/ai-pin/${encodeURIComponent(ip)}/${bucket}`);
+    const existing = await caches.default.match(cacheKey);
+    const count = existing ? Number(await existing.text()) || 0 : 0;
+
+    if (count >= UNLOCK_MAX_FAILURES) {
+      return { allowed: false, retryAfterSeconds: 180 };
+    }
+    if (recordFailure) {
+      await caches.default.put(
+        cacheKey,
+        new Response(String(count + 1), {
+          headers: { 'Cache-Control': `public, max-age=${UNLOCK_WINDOW_SEC}` },
+        })
+      );
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  } catch {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+}
+
 function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -508,6 +686,7 @@ export async function onRequestGet(context) {
   const hasWorkersAi = Boolean(env && env.AI && typeof env.AI.run === 'function');
   return jsonResponse({
     ok: true,
+    requiresPin: true,
     configured: hasGemini || hasWorkersAi,
     providers: {
       gemini: hasGemini,
@@ -558,6 +737,49 @@ export async function onRequestPost(context) {
   const validated = validateAiRequestPayload(body);
   if (!validated.ok) {
     return jsonResponse({ ok: false, error: validated.error }, 400);
+  }
+
+  // Bramka odblokowania PIN-em
+  if (validated.data.action === 'unlock') {
+    const pinRate = await checkUnlockFailureLimit(request, false);
+    if (!pinRate.allowed) {
+      return jsonResponse(
+        { ok: false, code: 'PIN_RATE_LIMITED', error: 'Zbyt wiele błędnych prób PIN. Odczekaj 15 minut.' },
+        429,
+        { 'Retry-After': String(pinRate.retryAfterSeconds) }
+      );
+    }
+
+    const okPin = await verifyAccessPin(validated.data.pin, env);
+    if (!okPin) {
+      await checkUnlockFailureLimit(request, true);
+      return jsonResponse({ ok: false, code: 'INVALID_PIN', error: 'Nieprawidłowy kod PIN.' }, 401);
+    }
+
+    const issued = await issueAiToken(env);
+    return jsonResponse({
+      ok: true,
+      action: 'unlock',
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+    });
+  }
+
+  // Weryfikacja tokenu sesji lub PIN-u przed wywołaniem jakiegokolwiek modelu AI
+  const headerToken = request.headers.get('X-AI-Token') || '';
+  const headerPin = request.headers.get('X-AI-Pin') || '';
+  const hasValidToken = headerToken ? await verifyAiToken(headerToken, env) : false;
+  const hasValidPin = !hasValidToken && headerPin ? await verifyAccessPin(headerPin, env) : false;
+
+  if (!hasValidToken && !hasValidPin) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'AI_LOCKED',
+        error: 'Funkcje AI są zablokowane — wpisz kod PIN.',
+      },
+      401
+    );
   }
 
   const hasGemini = Boolean(env && typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim());

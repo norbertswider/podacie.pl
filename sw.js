@@ -1,11 +1,11 @@
-const CACHE_NAME = 'podacie-v9';
+const CACHE_NAME = 'podacie-v10';
 
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/css/style.css?v=9',
-  '/js/app.js?v=9',
+  '/css/style.css?v=10',
+  '/js/app.js?v=10',
   '/js/ai-client.js',
   '/js/normalizer.js',
   '/js/parser.js',
